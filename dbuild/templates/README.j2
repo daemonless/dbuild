@@ -405,16 +405,6 @@ Before deploying, ensure your host environment is ready. See the [Quick Start Gu
 {% block deployment_heading %}## Deployment{% endblock %}
 {%- block deployment_customizer %}{% endblock %}
 {%- block deployment_tabs -%}
-{%- if fjord_supported %}
-
-### Fjord
-
-Install and manage **{{ title }}** on FreeBSD with [fjord](https://fjord.daemonless.io):
-
-```bash
-fjord install {{ name }}
-```
-{%- endif %}
 {%- if is_stack or image_class == "service" %}
 
 ### Podman Compose
@@ -555,6 +545,16 @@ Save the files above, then run `appjail-director up`.
 
 Save as `run.sh`, then run `sh run.sh`.
 {%- endif %}
+{%- endif %}
+{%- if fjord_supported %}
+
+### Fjord
+
+Install and manage **{{ title }}** on FreeBSD with [fjord](https://fjord.daemonless.io):
+
+```bash
+fjord install {{ name }}
+```
 {%- endif %}
 {%- if image_class == "service" and not compose_text and bastille_enabled %}
 

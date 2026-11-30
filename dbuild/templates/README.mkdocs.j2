@@ -240,17 +240,6 @@ Before deploying, ensure your host environment is ready. See the [Quick Start Gu
 {% block deployment_tabs %}
 {%- set port_var = ports[0].port if ports else "" %}
 {%- set bastille_tab = bastille_enabled and image_class == "service" %}
-{%- if fjord_supported %}
-=== ":fjord-fjord: fjord"
-
-    Install and manage **{{ title }}** on FreeBSD with [fjord](https://fjord.daemonless.io):
-
-    ```bash
-    fjord install {{ name }}
-    ```
-
-    Or open the **App Store** in the fjord web UI and install **{{ title }}** from the wizard. New to fjord? See the [Install Guide](https://fjord.daemonless.io/install/).
-{% endif -%}
 {%- if compose_text %}
 {#- An app shipped with its database: the real compose and the .env it reads.
     The one-service snippet dropped the database; the one-container recipes
@@ -286,6 +275,17 @@ Before deploying, ensure your host environment is ready. See the [Quick Start Gu
 
         Save the files above, then run `appjail-director up`.
 {% endif %}
+{% if fjord_supported %}
+=== ":fjord-fjord: fjord"
+
+    Install and manage **{{ title }}** on FreeBSD with [fjord](https://fjord.daemonless.io):
+
+    ```bash
+    fjord install {{ name }}
+    ```
+
+    Or open the **App Store** in the fjord web UI and install **{{ title }}** from the wizard. New to fjord? See the [Install Guide](https://fjord.daemonless.io/install/).
+{% endif %}
 {%- elif fjord_supported or appjail_enabled or bastille_tab %}
 {#- One tab per runtime, one way each. #}
 === ":podman-podman: Podman"
@@ -313,6 +313,17 @@ Before deploying, ensure your host environment is ready. See the [Quick Start Gu
     {{ appjail_director_snippet(port_var) | indent(4) }}
 
     Save the files above, then run `appjail-director up`.
+{% endif %}
+{% if fjord_supported %}
+=== ":fjord-fjord: fjord"
+
+    Install and manage **{{ title }}** on FreeBSD with [fjord](https://fjord.daemonless.io):
+
+    ```bash
+    fjord install {{ name }}
+    ```
+
+    Or open the **App Store** in the fjord web UI and install **{{ title }}** from the wizard. New to fjord? See the [Install Guide](https://fjord.daemonless.io/install/).
 {% endif %}
 {% if bastille_tab %}
 === ":bastille-bastille: Bastille"
