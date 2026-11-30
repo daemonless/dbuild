@@ -1415,8 +1415,14 @@ class TestOperatorFirstAndFjordTab(unittest.TestCase):
         self.assertIn("## Deployment { #deployment data-search-exclude }", site)
         self.assertIn("## Version Tags { #version-tags data-search-exclude }", site)
 
-        # fjord tab is first tab before Podman
-        self.assertLess(site.index('=== ":fjord-fjord: fjord"'), site.index('=== ":podman-podman: Podman"'))
+        # Deployment tab order: Podman | AppJail | fjord | Bastille
+        podman_pos = site.index('=== ":podman-podman: Podman"')
+        appjail_pos = site.index('=== ":appjail-appjail: AppJail"')
+        fjord_pos = site.index('=== ":fjord-fjord: fjord"')
+        bastille_pos = site.index('=== ":bastille-bastille: Bastille"')
+        self.assertLess(podman_pos, appjail_pos)
+        self.assertLess(appjail_pos, fjord_pos)
+        self.assertLess(fjord_pos, bastille_pos)
         self.assertIn("fjord install radarr", site)
 
         # Operator-First section order on both site and GitHub README
@@ -1425,7 +1431,9 @@ class TestOperatorFirstAndFjordTab(unittest.TestCase):
         readme = outputs["README.md"]
         self.assertLess(readme.index("## Deployment"), readme.index("## Parameters"))
         self.assertLess(readme.index("## Parameters"), readme.index("## Version Tags"))
-        self.assertLess(readme.index("### Fjord"), readme.index("### Podman Compose"))
+        self.assertLess(readme.index("### Podman Compose"), readme.index("### AppJail Director"))
+        self.assertLess(readme.index("### AppJail Director"), readme.index("### Fjord"))
+        self.assertLess(readme.index("### Fjord"), readme.index("### Bastille"))
 
     def test_fjord_exclude_suppresses_fjord_tab(self):
         with tempfile.TemporaryDirectory() as d:
