@@ -11,11 +11,13 @@ from dbuild.analyze import (
     AnalysisReport,
     BloatItem,
     LayerInfo,
+    PkgSlimInfo,
     analyze_image,
     detect_zombie_layers,
     human_size,
     parse_history_json,
     parse_probe_output,
+    parse_probe_report,
     print_report,
     run_analyze,
 )
@@ -117,6 +119,7 @@ class TestParseProbeOutput(unittest.TestCase):
         probe_data = (
             "===PKGS===\n"
             "devel/llvm19\tllvm19\t19.1.7\t750000000\t0\n"
+            "lang/gcc14\tgcc14\t14.2.0\t220000000\t1\n"
             "devel/git\tgit\t2.48.1\t45000000\t1\n"
             "sysutils/s6\ts6\t2.14.0.1\t2000000\t0\n"
             "===STATIC_LIBS===\n"
@@ -140,15 +143,105 @@ class TestParseProbeOutput(unittest.TestCase):
         self.assertIn("docs", categories)
         self.assertIn("cache", categories)
 
-        # Check toolchain item details
+        # Check toolchain item details (includes llvm19, lang/gcc14, and git)
         toolchain_item = next(i for i in items if i.category == "toolchain")
-        self.assertEqual(len(toolchain_item.details), 2)  # llvm19 and git
-        self.assertIn("llvm19", toolchain_item.recommendation)
+        self.assertEqual(len(toolchain_item.details), 3)
+        self.assertTrue(any("lang/gcc14" in d for d in toolchain_item.details))
+        self.assertIn("pkg-slim enable", toolchain_item.recommendation)
 
         # Check static libraries item
         static_item = next(i for i in items if i.category == "static_libs")
         self.assertIn("libcrypto.a", static_item.details[0])
-        self.assertIn("*.a", static_item.recommendation)
+        self.assertIn("pkg-slim enable", static_item.recommendation)
+
+    def test_slimmed_image_with_runtime_libs_reports_clean(self):
+        """Slimmed image keeping libLLVM.so / libgfortran.so must not false-positive."""
+        probe_data = (
+            "===PKG_SLIM===\n"
+            "installed=1\n"
+            "dropin=10-docs.conf\n"
+            "dropin=20-dev.conf\n"
+            "dropin=30-toolchain.conf\n"
+            "dropin=90-local.conf\n"
+            "patterns=53\n"
+            "===PKGS===\n"
+            "devel/llvm19\tllvm19\t19.1.7\t1600000000\t1\n"
+            "lang/gcc14\tgcc14\t14.2.0\t450000000\t1\n"
+            "databases/postgresql18-server\tpostgresql18-server\t18.3\t45000000\t0\n"
+            "===TOOLCHAIN_PATHS===\n"
+            "===STATIC_LIBS===\n"
+            "===DIRECTORIES===\n"
+            "===REPO_SQLITE===\n"
+            "===END===\n"
+        )
+        items, pkg_slim = parse_probe_report(probe_data, threshold_bytes=1024 * 1024)
+        self.assertEqual(items, [])
+        self.assertIsNotNone(pkg_slim)
+        assert pkg_slim is not None
+        self.assertTrue(pkg_slim.installed)
+        self.assertTrue(pkg_slim.enabled)
+        self.assertEqual(pkg_slim.tiers, ["docs", "dev", "toolchain"])
+        self.assertEqual(pkg_slim.custom_dropins, ["90-local.conf"])
+        self.assertEqual(pkg_slim.pattern_count, 53)
+
+    def test_unslimmed_image_flags_on_disk_toolchain_and_python_test(self):
+        """Unslimmed image flags actual on-disk compiler payloads and python test suite."""
+        probe_data = (
+            "===PKG_SLIM===\n"
+            "installed=0\n"
+            "patterns=0\n"
+            "===PKGS===\n"
+            "devel/llvm19\tllvm19\t19.1.7\t1600000000\t1\n"
+            "===TOOLCHAIN_PATHS===\n"
+            "412000\t/usr/local/llvm19/bin\n"
+            "108000\t/usr/local/llvm19/include\n"
+            "90000\t/usr/local/llvm19/lib/libclang-cpp.so.19.1\n"
+            "===STATIC_LIBS===\n"
+            "45000\t/usr/local/llvm19/lib/libLLVMCore.a\n"
+            "===DIRECTORIES===\n"
+            "123000\t/usr/local/lib/python3.12/test\n"
+            "6700\t/usr/local/lib/python3.12/idlelib\n"
+            "12000\t/usr/local/include\n"
+            "2000\t/usr/local/libdata/pkgconfig\n"
+            "80000\t/usr/local/share/doc\n"
+            "3000\t/usr/local/share/examples\n"
+            "===REPO_SQLITE===\n"
+            "===END===\n"
+        )
+        items, pkg_slim = parse_probe_report(probe_data, threshold_bytes=1024 * 1024)
+        by_cat = {i.category: i for i in items}
+        self.assertFalse(pkg_slim.installed if pkg_slim else True)
+        self.assertIn("toolchain", by_cat)
+        self.assertIn("static_libs", by_cat)
+        self.assertIn("headers", by_cat)
+        self.assertIn("python_dev", by_cat)
+        self.assertIn("docs", by_cat)
+        self.assertIn("pkg-slim enable", by_cat["toolchain"].recommendation)
+        self.assertIn("pkg-slim enable", by_cat["python_dev"].recommendation)
+        self.assertEqual(by_cat["toolchain"].size_bytes, (412000 + 108000 + 90000) * 1024)
+
+    def test_already_enabled_pkg_slim_with_leftovers_recommends_upgrade_f(self):
+        """Leftover strippable files with pkg-slim active recommend pkg upgrade -f."""
+        probe_data = (
+            "===PKG_SLIM===\n"
+            "installed=1\n"
+            "dropin=10-docs.conf\n"
+            "dropin=20-dev.conf\n"
+            "dropin=30-toolchain.conf\n"
+            "patterns=53\n"
+            "===PKGS===\n"
+            "===TOOLCHAIN_PATHS===\n"
+            "50000\t/usr/local/llvm19/bin\n"
+            "===STATIC_LIBS===\n"
+            "5000\t/usr/local/lib/libfoo.a\n"
+            "===DIRECTORIES===\n"
+            "5000\t/usr/local/include\n"
+            "===REPO_SQLITE===\n"
+            "===END===\n"
+        )
+        items, _ = parse_probe_report(probe_data, threshold_bytes=1024 * 1024)
+        for item in items:
+            self.assertIn("pkg upgrade -f", item.recommendation)
 
 
 class TestAnalyzeImage(unittest.TestCase):
@@ -162,8 +255,14 @@ class TestAnalyzeImage(unittest.TestCase):
             {"id": "layer2", "size": 0, "CreatedBy": "RUN rm -rf /var/cache/pkg"},
         ]
         mock_run_in.return_value = (
+            "===PKG_SLIM===\n"
+            "installed=1\n"
+            "dropin=10-docs.conf\n"
+            "patterns=6\n"
             "===PKGS===\n"
             "devel/llvm19\tllvm19\t19.1.7\t20000000\t0\n"
+            "===TOOLCHAIN_PATHS===\n"
+            "20000\t/usr/local/llvm19/bin\n"
             "===STATIC_LIBS===\n"
             "===DIRECTORIES===\n"
             "===REPO_SQLITE===\n"
@@ -178,6 +277,9 @@ class TestAnalyzeImage(unittest.TestCase):
         self.assertEqual(len(report.bloat_items), 1)
         self.assertTrue(report.rootfs_audit_available)
         self.assertEqual(report.bloat_items[0].category, "toolchain")
+        self.assertIsNotNone(report.pkg_slim)
+        assert report.pkg_slim is not None
+        self.assertEqual(report.pkg_slim.tiers, ["docs"])
 
     @patch("dbuild.analyze.podman.history")
     @patch("dbuild.analyze.podman.run_in")
@@ -191,6 +293,7 @@ class TestAnalyzeImage(unittest.TestCase):
         self.assertEqual(report.total_size_bytes, 50000000)
         self.assertFalse(report.rootfs_audit_available)
         self.assertEqual(len(report.bloat_items), 0)
+        self.assertIsNone(report.pkg_slim)
 
     @patch("dbuild.analyze.podman.history")
     def test_analyze_image_history_failure(self, mock_history):
@@ -213,12 +316,19 @@ class TestPrintReport(unittest.TestCase):
                 LayerInfo("l2", 0, "0 B", "RUN rm -rf /var/cache/pkg"),
             ],
             bloat_items=[
-                BloatItem("toolchain", "Compilers", 150000000, "150.0 MB", ["llvm19: 150 MB"], "delete it"),
+                BloatItem("toolchain", "Compilers", 150000000, "150.0 MB", ["llvm19: 150 MB"], "pkg-slim enable"),
             ],
             zombie_layers=[{"layer_id": "l2", "command": "RUN rm", "reason": "COW"}],
             potential_savings_bytes=150000000,
             potential_savings_human="150.0 MB",
             rootfs_audit_available=True,
+            pkg_slim=PkgSlimInfo(
+                installed=True,
+                enabled=True,
+                tiers=["docs", "dev", "toolchain"],
+                dropins=["10-docs.conf", "20-dev.conf", "30-toolchain.conf"],
+                pattern_count=53,
+            ),
         )
         # Should execute cleanly without error
         print_report(report)
@@ -233,6 +343,13 @@ class TestRunAnalyzeCLI(unittest.TestCase):
             image="app:latest",
             total_size_bytes=100,
             total_size_human="100 B",
+            pkg_slim=PkgSlimInfo(
+                installed=True,
+                enabled=True,
+                tiers=["docs"],
+                dropins=["10-docs.conf"],
+                pattern_count=6,
+            ),
         )
         cfg = Config(image="app", registry="localhost", variants=[Variant(tag="latest")])
         args = argparse.Namespace(
@@ -250,6 +367,8 @@ class TestRunAnalyzeCLI(unittest.TestCase):
         output_str = mock_print.call_args[0][0]
         data = json.loads(output_str)
         self.assertEqual(data["image"], "app:latest")
+        self.assertEqual(data["pkg_slim"]["tiers"], ["docs"])
+        self.assertEqual(data["pkg_slim"]["pattern_count"], 6)
 
     @patch("dbuild.analyze.podman.image_exists", return_value=False)
     def test_run_analyze_missing_image_error(self, _mock_exists):
