@@ -11,7 +11,13 @@ from pathlib import Path
 from typing import Any
 
 from dbuild import choices as choices_mod
-from dbuild.config import VALID_CATEGORIES, VALID_IMAGE_CLASSES, VALID_TYPES, is_cli_name
+from dbuild.config import (
+    LEGACY_CATEGORIES,
+    VALID_CATEGORIES,
+    VALID_IMAGE_CLASSES,
+    VALID_TYPES,
+    is_cli_name,
+)
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _CF_CATEGORY_LABEL_RE = re.compile(r'io\.daemonless\.category="([^"{}$]+)"')
@@ -189,7 +195,12 @@ def lint_repo(repo_path: Path, verbose: bool = False) -> tuple[list[str], list[s
                     f"Invalid class '{image_class}'."
                     f" Valid: {', '.join(VALID_IMAGE_CLASSES)}"
                 )
-            if category and category not in VALID_CATEGORIES:
+            if category and category in LEGACY_CATEGORIES:
+                warnings.append(
+                    f"Deprecated category '{category}' (will be an error in 1.15.0)."
+                    f" Valid: {', '.join(VALID_CATEGORIES)}"
+                )
+            elif category and category not in VALID_CATEGORIES:
                 errors.append(
                     f"Invalid category '{category}'."
                     f" Valid: {', '.join(VALID_CATEGORIES)}"
@@ -331,7 +342,15 @@ def lint_repo(repo_path: Path, verbose: bool = False) -> tuple[list[str], list[s
             if isinstance(cfg_meta, dict):
                 cfg_cat = cfg_meta.get("category", "")
                 if not cfg_cat:
-                    errors.append("Missing required field: x-daemonless.category")
+                    warnings.append(
+                        "Missing required field: x-daemonless.category"
+                        " (will be an error in 1.15.0)"
+                    )
+                elif cfg_cat in LEGACY_CATEGORIES:
+                    warnings.append(
+                        f"Deprecated category '{cfg_cat}' (will be an error in 1.15.0)."
+                        f" Valid: {', '.join(VALID_CATEGORIES)}"
+                    )
                 elif cfg_cat not in VALID_CATEGORIES:
                     errors.append(
                         f"Invalid category '{cfg_cat}'."
@@ -344,8 +363,9 @@ def lint_repo(repo_path: Path, verbose: bool = False) -> tuple[list[str], list[s
 
         effective_type = config.get("type") or meta.get("type", "")
         if meta.get("class") == "base" and effective_type != "base":
-            errors.append(
-                "x-daemonless.class: base requires type: base (in compose.yaml or .daemonless/config.yaml)"
+            warnings.append(
+                "x-daemonless.class: base requires type: base"
+                " (in compose.yaml or .daemonless/config.yaml; will be an error in 1.15.0)"
             )
 
         archs = config.get("build", {}).get("architectures", [])
@@ -507,8 +527,9 @@ def lint_repo(repo_path: Path, verbose: bool = False) -> tuple[list[str], list[s
         and meta.get("class") == "base"
         and meta.get("type") != "base"
     ):
-        errors.append(
-            "x-daemonless.class: base requires type: base (in compose.yaml or .daemonless/config.yaml)"
+        warnings.append(
+            "x-daemonless.class: base requires type: base"
+            " (in compose.yaml or .daemonless/config.yaml; will be an error in 1.15.0)"
         )
 
     if verbose:
@@ -525,9 +546,10 @@ def lint_repo(repo_path: Path, verbose: bool = False) -> tuple[list[str], list[s
             for m in _CF_CATEGORY_LABEL_RE.finditer(cf_text):
                 cf_cat = m.group(1).strip()
                 if cf_cat != expected_category:
-                    errors.append(
+                    warnings.append(
                         f"{cf_path.name}: io.daemonless.category={cf_cat!r} does not match"
                         f" x-daemonless.category={expected_category!r}"
+                        " (will be an error in 1.15.0)"
                     )
         warnings.extend(_lint_containerfile_bloat(cf_path, cf_text.splitlines()))
 

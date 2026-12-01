@@ -128,6 +128,19 @@ VALID_CATEGORIES: list[str] = [
     "Storage & Backup",
 ]
 
+# Accepted with a deprecation warning in 1.14.x; become hard errors in 1.15.0.
+LEGACY_CATEGORIES: list[str] = [
+    "Development",
+    "Downloaders",
+    "Infrastructure",
+    "Media Management",
+    "Media Servers",
+    "Network",
+    "Photos & Media",
+    "Productivity",
+    "Utilities",
+]
+
 
 # ── Architecture tag suffixes ────────────────────────────────────────
 # Single source of truth, shared by push, manifest, and the CI matrix

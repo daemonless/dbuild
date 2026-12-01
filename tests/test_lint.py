@@ -442,7 +442,7 @@ class TestCliLint(unittest.TestCase):
 class TestTaxonomyAndMetadataLint(unittest.TestCase):
     """Tests for canonical 10-category taxonomy, Base/class parity, Containerfile label parity, and screenshot bloat."""
 
-    def test_utilities_category_is_rejected(self):
+    def test_legacy_category_warns_without_error(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
@@ -452,8 +452,22 @@ class TestTaxonomyAndMetadataLint(unittest.TestCase):
                 "  description: d\n  upstream_url: https://example.com\n  user: bsd\n"
                 "services:\n  app:\n    image: ghcr.io/daemonless/app:latest\n"
             )
+            errors, warnings = lint_repo(p)
+        self.assertEqual(errors, [])
+        self.assertTrue(any("Deprecated category 'Utilities'" in w for w in warnings), warnings)
+
+    def test_unknown_category_is_rejected(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            (p / "Containerfile").write_text("FROM scratch\n")
+            (p / "compose.yaml").write_text(
+                "name: app\nx-daemonless:\n  title: App\n  icon: ':x:'\n  category: Bogus\n"
+                "  description: d\n  upstream_url: https://example.com\n  user: bsd\n"
+                "services:\n  app:\n    image: ghcr.io/daemonless/app:latest\n"
+            )
             errors, _ = lint_repo(p)
-        self.assertTrue(any("Invalid category 'Utilities'" in e for e in errors), errors)
+        self.assertTrue(any("Invalid category 'Bogus'" in e for e in errors), errors)
 
     def test_base_category_and_class_parity(self):
         import tempfile
@@ -468,13 +482,41 @@ class TestTaxonomyAndMetadataLint(unittest.TestCase):
             errors, _ = lint_repo(p)
         self.assertTrue(any("Category 'Base' is reserved" in e for e in errors), errors)
 
-    def test_containerfile_category_mismatch_and_oversized_screenshot(self):
+    def test_base_class_without_base_type_warns_without_error(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            (p / "Containerfile").write_text("FROM scratch\n")
+            (p / "compose.yaml").write_text(
+                "name: node\nx-daemonless:\n  title: Node\n  icon: ':x:'\n  category: Base\n"
+                "  class: base\n  description: d\n  upstream_url: https://example.com\n  user: bsd\n"
+                "services:\n  node:\n    image: ghcr.io/daemonless/node:latest\n"
+            )
+            errors, warnings = lint_repo(p)
+        self.assertEqual(errors, [])
+        self.assertTrue(any("x-daemonless.class: base requires type: base" in w for w in warnings), warnings)
+
+    def test_containerfile_category_mismatch_warns_without_error(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
             (p / "Containerfile").write_text(
                 'FROM scratch\nLABEL io.daemonless.category="Utilities"\n'
             )
+            (p / "compose.yaml").write_text(
+                "name: app\nx-daemonless:\n  title: App\n  icon: ':x:'\n  category: Networking\n"
+                "  description: d\n  upstream_url: https://example.com\n  user: bsd\n"
+                "services:\n  app:\n    image: ghcr.io/daemonless/app:latest\n"
+            )
+            errors, warnings = lint_repo(p)
+        self.assertEqual(errors, [])
+        self.assertTrue(any("io.daemonless.category" in w for w in warnings), warnings)
+
+    def test_invalid_part_of_and_oversized_screenshot(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            (p / "Containerfile").write_text("FROM scratch\n")
             (p / ".daemonless" / "screenshots").mkdir(parents=True)
             (p / ".daemonless" / "screenshots" / "huge.png").write_bytes(b"0" * (1600 * 1024))
             (p / "compose.yaml").write_text(
@@ -484,6 +526,5 @@ class TestTaxonomyAndMetadataLint(unittest.TestCase):
                 "services:\n  app:\n    image: ghcr.io/daemonless/app:latest\n"
             )
             errors, warnings = lint_repo(p)
-        self.assertTrue(any("io.daemonless.category" in e for e in errors), errors)
         self.assertTrue(any("part_of" in e for e in errors), errors)
         self.assertTrue(any("huge.png" in w for w in warnings), warnings)
