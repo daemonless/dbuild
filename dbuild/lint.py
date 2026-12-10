@@ -232,7 +232,13 @@ def lint_repo(repo_path: Path, verbose: bool = False) -> tuple[list[str], list[s
 
             if verbose:
                 print("  checking choices")
-            errors.extend(choices_mod.validate(choices_mod.parse(meta, data), data))
+            errors.extend(
+                choices_mod.validate(
+                    choices_mod.parse(meta, data, repo_dir=repo_path),
+                    data,
+                    repo_dir=repo_path,
+                )
+            )
 
             if verbose:
                 print("  checking type")

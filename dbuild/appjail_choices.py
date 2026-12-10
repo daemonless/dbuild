@@ -63,13 +63,23 @@ def _render_template_director(cfg: Any, appjail: dict[str, Any]) -> str:
 def option_forms(cfg: Any) -> dict[str, dict[str, dict[str, Any]]]:
     """choice id -> option id -> {"director": text, "files": {name: text},
     "hostnames": {director service: variable}}
-    for every option that adds jails. An option that only drops services or
-    sets values has none: fjord handles those from drop and env."""
-    aj = cfg.metadata.appjail if isinstance(cfg.metadata.appjail, dict) else {}
+    for every option that adds jails beyond the default bundle."""
+    from dbuild import choices as choices_mod
+
+    aj = copy.deepcopy(cfg.metadata.appjail) if isinstance(cfg.metadata.appjail, dict) else {}
     authored = aj.get("director") if isinstance(aj.get("director"), dict) and aj["director"].get("services") else None
+    services = (cfg.compose_data or {}).get("services") or {}
     out: dict[str, dict[str, dict[str, Any]]] = {}
 
     if authored is None:
+        existing_deps = {d.get("name") for d in (aj.get("depends_on") or []) if isinstance(d, dict)}
+        for c in cfg.metadata.choices:
+            def_opt = c.default_option
+            if def_opt and def_opt.director_dep:
+                svc_name = choices_mod._service_name(def_opt.service_yaml)
+                if svc_name in services and def_opt.director_dep.get("name") not in existing_deps:
+                    aj["depends_on"] = [*(aj.get("depends_on") or []), def_opt.director_dep]
+                    existing_deps.add(def_opt.director_dep.get("name"))
         base_text = _render_template_director(cfg, aj)
         base = _director_dict(base_text)
 
@@ -87,14 +97,14 @@ def option_forms(cfg: Any) -> dict[str, dict[str, dict[str, Any]]]:
             else:
                 if not o.director_dep:
                     continue
+                svc_name = choices_mod._service_name(o.service_yaml)
+                if c.default_option is o and svc_name in services:
+                    continue
                 with_dep = copy.deepcopy(aj)
                 with_dep["depends_on"] = [*(with_dep.get("depends_on") or []), o.director_dep]
                 added = _added(_director_dict(_render_template_director(cfg, with_dep)), base)
                 if o.jail_template_file and o.jail_template:
                     files[o.jail_template_file] = o.jail_template
-                # The jail's service name in the director, the compose's
-                # ("mariadb"): what fjord names the jail by, and so what the
-                # app's host variable must say there.
                 for var in o.hostnames.values():
                     hostnames[o.director_dep["name"]] = var
             if not added:

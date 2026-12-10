@@ -30,7 +30,9 @@ options:
   - virtualnet: ':<random> default'
   - nat:
 {%- endif %}
+{%- set show_primary = not (is_stack and appjail and appjail.depends_on) %}
 services:
+{%- if show_primary %}
   {{ app_service or name }}:
     name: {{ (app_service or name) | replace("-", "_") }}
     options:
@@ -74,6 +76,7 @@ services:
       - {{ v.placeholder.replace("@", "") if (render_mode is defined and render_mode == "deploy" and v.placeholder) else v.source.replace("/", "_").replace(".", "_").strip("_") }}: {{ v.path }}
 {%- endfor %}
 {%- endif %}
+{%- endif %}
 
 {%- if appjail and appjail.depends_on %}
 {%- for dep in appjail.depends_on %}
@@ -84,6 +87,9 @@ services:
 {%- endif %}
     options:
       - from: {{ dep.image }}
+{%- for ex in dep.expose or [] if ns.vnet or (render_mode is defined and render_mode == "deploy") %}
+      - expose: '{{ ex }}'
+{%- endfor %}
 {#- A sidecar needs a jail template too (host networking, jail params); its
     own when declared, else the stack's template.conf. #}
       - template: !ENV '${PWD}/{{ dep.template if dep.template else "template.conf" }}'
@@ -107,9 +113,10 @@ services:
 {%- endfor %}
 {%- endif %}
 
-{%- if volumes or (appjail and appjail.depends_on) %}
+{%- set has_dep_vols = appjail and appjail.depends_on and (appjail.depends_on | selectattr("volumes") | list) %}
+{%- if (show_primary and volumes) or has_dep_vols %}
 volumes:
-{%- if volumes %}
+{%- if show_primary and volumes %}
 {%- for v in volumes %}
   {{ v.placeholder.replace("@", "") if (render_mode is defined and render_mode == "deploy" and v.placeholder) else v.source.replace("/", "_").replace(".", "_").strip("_") }}:
 {%- if render_mode is defined and render_mode == "deploy" %}
