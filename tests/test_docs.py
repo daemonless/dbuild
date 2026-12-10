@@ -681,7 +681,7 @@ class TestStackChoices(unittest.TestCase):
         from dbuild import choices as choices_mod
         data = _yaml.safe_load(CHOICES_COMPOSE)
         ch = data["x-daemonless"]["choices"]
-        ch["database"]["default"] = "postgres"
+        ch["search"]["default"] = "on"
         ch["database"]["offers"].append("oracle")
         ch["database"]["env"]["port"] = "TODO_DB_PORT"      # not in the app's environment
         ch["search"]["options"]["on"]["profile"] = "nothing"

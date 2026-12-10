@@ -847,7 +847,7 @@ def _parse_metadata(data: dict[str, Any], app_name: str, base: Path | None = Non
         healthcheck=meta.get("healthcheck"),
         docs=meta.get("docs", {}),
         image_class=meta.get("class", "service"),
-        choices=choices_mod.parse(meta, data),
+        choices=choices_mod.parse(meta, data, repo_dir=base),
         deprecated=_parse_deprecated(meta),
         cli=_parse_cli(meta),
         readme=ReadmeBlocks(**meta.get("readme", {})),

@@ -545,7 +545,12 @@ def _choice_context(cfg: Config, context_env: list[dict[str, Any]]) -> dict[str,
             suffix = choices_mod.variant_suffix(pairs)
             is_default = suffix == ""
             if is_default:
-                ct, et = choices_mod.flatten_compose(cfg.compose_text, cfg.compose_data, None), cfg.example_env
+                default_adds = any(
+                    o.service_yaml and choices_mod._service_name(o.service_yaml) not in (cfg.compose_data.get("services") or {})
+                    for o in opts
+                )
+                ct = choices_mod.flatten_compose(cfg.compose_text, cfg.compose_data, opts if default_adds else None)
+                et = choices_mod.env_with_options(cfg.example_env, pairs) if default_adds else cfg.example_env
                 compose_file, env_file = "compose.yaml", "example.env"
             else:
                 ct = choices_mod.flatten_compose(cfg.compose_text, cfg.compose_data, opts)
@@ -1095,6 +1100,42 @@ def generate_appjail_files(
             # under `podman-compose up` with no --profile.
             director_override = _director_for_option(d, cfg, None)
 
+    # Default choice options whose services have already been stamped into
+    # compose.yaml belong in the base AppJail bundle alongside their templates.
+    default_choice_templates: list[tuple[str, str]] = []
+    if director_override is None and cfg.metadata.choices:
+        services_in_compose = (cfg.compose_data or {}).get("services") or {}
+        aj_ctx = dict(context.get("appjail") or {}) if isinstance(context.get("appjail"), dict) else {}
+        existing_deps = {d.get("name") for d in (aj_ctx.get("depends_on") or []) if isinstance(d, dict)}
+        seen_env = {e["name"] for e in context["env"]}
+        for c in cfg.metadata.choices:
+            def_opt = c.default_option
+            if not def_opt or not def_opt.director_dep:
+                continue
+            svc_name = choices_mod._service_name(def_opt.service_yaml)
+            if svc_name not in services_in_compose:
+                continue
+            if def_opt.director_dep.get("name") not in existing_deps:
+                aj_ctx["depends_on"] = [*(aj_ctx.get("depends_on") or []), def_opt.director_dep]
+                existing_deps.add(def_opt.director_dep.get("name"))
+                context["appjail"] = aj_ctx
+            if def_opt.jail_template_file and def_opt.jail_template:
+                default_choice_templates.append((def_opt.jail_template_file, def_opt.jail_template))
+            for k, v in def_opt.env_appjail.items():
+                for item in context["env"]:
+                    if item["name"] == k:
+                        item["default"] = v
+                        item.pop("placeholder", None)
+                if k not in seen_env:
+                    context["env"].append({"name": k, "default": v, "env_only": True})
+                    seen_env.add(k)
+            for ln in def_opt.env_lines:
+                k, _, rest = ln.partition("=")
+                v = rest.partition("  #")[0].strip()
+                if k and k not in seen_env:
+                    context["env"].append({"name": k, "default": v, "env_only": True})
+                    seen_env.add(k)
+
     # Every bundle file must end in exactly one newline. AppJail's Makejail
     # parser is line-based and silently DROPS a final line with no trailing
     # newline (an unterminated `OPTION from=...` yields a jail that is not an
@@ -1136,6 +1177,9 @@ def generate_appjail_files(
             _write_nl(dest_dir / tpl, src.read_text())
         else:
             log.warn(f"AppJail: {dep.get('name')} references {tpl}, which is not in the repo")
+    for tpl_name, tpl_text in default_choice_templates:
+        if not (dest_dir / tpl_name).is_file():
+            _write_nl(dest_dir / tpl_name, tpl_text)
 
     return dest_dir
 
@@ -1241,6 +1285,27 @@ def render_generated(
         return outputs, ["jinja2 is not installed"]
 
     community_override = getattr(args, "community", None)
+
+    # When a choice's default option adds a backing/app service, dbuild generate
+    # keeps compose.yaml in sync so `git clone` + `podman-compose up -d` works
+    # out of the box (unless a custom sibling app is absent in single-repo CI).
+    default_service_opts = [
+        c.default_option for c in cfg.metadata.choices
+        if c.default_option and c.default_option.service_yaml
+    ]
+    missing_siblings = [
+        o.missing_sibling for c in cfg.metadata.choices for o in c.options if o.missing_sibling
+    ]
+    compose_path = base / "compose.yaml"
+    if default_service_opts and not missing_siblings and compose_path.is_file():
+        raw_compose = compose_path.read_text()
+        try:
+            stamped = choices_mod.flatten_compose(raw_compose, cfg.compose_data, default_service_opts)
+            if stamped != raw_compose:
+                outputs["compose.yaml"] = stamped
+        except Exception as e:
+            errors.append(f"Failed to stamp default services in compose.yaml: {e}")
+
     context = _enrich_metadata(cfg, community_override, repo_dir=base)
 
     env = _get_jinja_env(base)
@@ -1313,6 +1378,13 @@ def run(cfg: Config, args: argparse.Namespace) -> int:
         log.info("docs: manual — using local README.j2 override")
 
     outputs, errors = render_generated(cfg, args, base)
+    if "compose.yaml" in outputs:
+        from dbuild import config as _config
+        for pre_name in [k for k in list(outputs) if k != "README.md"]:
+            (base / pre_name).write_text(outputs.pop(pre_name))
+            log.step(f"Generated {pre_name}")
+        cfg = _config.load(base)
+        outputs, errors = render_generated(cfg, args, base)
 
     if (readme_mode != "skip" and "README.md" not in outputs
             and not any("README.j2" in e for e in errors)):
@@ -1372,6 +1444,12 @@ def check_repo(repo_path: Path) -> tuple[list[str], list[str]]:
         # render from inside the repo and always restore the original cwd.
         os.chdir(repo_path)
         cfg = _config.load(repo_path)
+        missing_siblings = [
+            o.missing_sibling
+            for c in cfg.metadata.choices
+            for o in c.options
+            if o.missing_sibling
+        ]
         args_ns = argparse.Namespace(community=None)
         outputs, render_errors = render_generated(cfg, args_ns, repo_path)
 
@@ -1382,6 +1460,12 @@ def check_repo(repo_path: Path) -> tuple[list[str], list[str]]:
         )
 
         for name, content in outputs.items():
+            if missing_siblings and name in ("README.md", "compose.yaml"):
+                notes.append(
+                    f"{name} drift check skipped: sibling app(s) not checked out"
+                    f" ({', '.join(sorted(set(missing_siblings)))})"
+                )
+                continue
             if name == "README.md" and not registry_confident:
                 notes.append(
                     "README.md drift check skipped: registry unresolved"
