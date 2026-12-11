@@ -121,6 +121,7 @@ volumes:
   {{ v.placeholder.replace("@", "") if (render_mode is defined and render_mode == "deploy" and v.placeholder) else v.source.replace("/", "_").replace(".", "_").strip("_") }}:
 {%- if render_mode is defined and render_mode == "deploy" %}
     device: !ENV '${{ '{' }}{{ v.placeholder.replace("@", "") }}{{ '}' }}'
+    type: nullfs
 {%- else %}
     device: '{% if v.root_var %}{{ cfg_root }}/{% endif %}{{ v.source }}'
 {%- endif %}
@@ -132,6 +133,9 @@ volumes:
 {%- for vol_id, vol_path in dep.volumes.items() %}
   {{ vol_id }}:
     device: !ENV '${{ '{' }}{{ vol_id.upper() }}_LOCATION{{ '}' }}'
+{%- if render_mode is defined and render_mode == "deploy" %}
+    type: nullfs
+{%- endif %}
 {%- endfor %}
 {%- endif %}
 {%- endfor %}

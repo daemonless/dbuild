@@ -431,6 +431,24 @@ class TestDirectorMatchesCompose(unittest.TestCase):
             director = (Path(d) / "out" / "appjail-director.yml").read_text()
         self.assertIn("\n  radicale:\n    name: radicale\n", director)
 
+    def test_deploy_bundle_sets_nullfs_volume_type(self):
+        # Deploy bundles for Podman-parity images explicitly declare type: nullfs
+        # so fjord does not need to overwrite Director's <pseudofs> default.
+        compose = self.COMPOSE + "    volumes:\n      - /containers/app/config:/config\n"
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "app"
+            (repo / ".daemonless").mkdir(parents=True)
+            (repo / "compose.yaml").write_text(compose)
+            (repo / "Containerfile.j2").write_text(CONTAINERFILE_J2)
+            with _chdir(repo):
+                cfg = dbuild_config.load(repo)
+                outputs, errors = docs.render_generated(cfg, argparse.Namespace(community=None), repo)
+                docs.generate_appjail_files(cfg, Path(d) / "out")
+            director = (Path(d) / "out" / "appjail-director.yml").read_text()
+        self.assertEqual(errors, [])
+        self.assertIn("    device: !ENV '${APP_CONFIG_PATH}'\n    type: nullfs\n", director)
+        self.assertNotIn("type: nullfs", outputs["README.md"])
+
     def test_jail_env_keeps_a_reference_to_another_variable(self):
         # grimmory: DATABASE_PASSWORD=${DB_PASSWORD} went into the jail's .env
         # as example.env's "grimmory" while mariadb got the password fjord
