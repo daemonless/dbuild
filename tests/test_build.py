@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -138,6 +140,76 @@ class TestPromoteLocalBuildTagging(unittest.TestCase):
             "ghcr.io/daemonless/testapp:1.2.3-aarch64",
         )
         self.assertEqual(mock_tag.call_count, 2)
+
+
+class TestPkgCacheMount(unittest.TestCase):
+    """Tests for read-only pkg-cache repo override mount during podman build."""
+
+    def test_quarterly_single_stage(self):
+        from dbuild.build import _pkg_cache_mount
+        with tempfile.TemporaryDirectory() as td:
+            cf = os.path.join(td, "Containerfile.pkg")
+            with open(cf, "w") as fh:
+                fh.write("ARG BASE_VERSION=15.1\nFROM ghcr.io/daemonless/base-exec:${BASE_VERSION}\n")
+            path, desc = _pkg_cache_mount(cf, {}, "jupiter.lan:80")
+            try:
+                self.assertIsNotNone(path)
+                self.assertIn("FreeBSD-Ports:quarterly", desc)
+                content = open(path).read()
+                self.assertIn("http://jupiter.lan:80/${ABI}/base_release_${VERSION_MINOR}", content)
+                self.assertIn("http://jupiter.lan:80/${ABI}/quarterly", content)
+                self.assertIn('mirror_type: "none"', content)
+            finally:
+                if path:
+                    os.unlink(path)
+
+    def test_latest_override_via_build_args(self):
+        from dbuild.build import _pkg_cache_mount
+        with tempfile.TemporaryDirectory() as td:
+            cf = os.path.join(td, "Containerfile.pkg")
+            with open(cf, "w") as fh:
+                fh.write("ARG BASE_VERSION=15.1\nFROM ghcr.io/daemonless/base-exec:${BASE_VERSION}\n")
+            path, desc = _pkg_cache_mount(cf, {"BASE_VERSION": "15.1-latest"}, "http://jupiter.lan:80/")
+            try:
+                self.assertIsNotNone(path)
+                self.assertIn("FreeBSD-Ports:latest", desc)
+                content = open(path).read()
+                self.assertIn("http://jupiter.lan:80/${ABI}/latest", content)
+            finally:
+                if path:
+                    os.unlink(path)
+
+    def test_mixed_stages_only_overrides_base(self):
+        from dbuild.build import _pkg_cache_mount
+        with tempfile.TemporaryDirectory() as td:
+            cf = os.path.join(td, "Containerfile")
+            with open(cf, "w") as fh:
+                fh.write(
+                    "ARG BASE_VERSION=15.1\n"
+                    "ARG BUILD_BASE_VERSION=15.1-latest\n"
+                    "FROM ghcr.io/daemonless/base-exec:${BUILD_BASE_VERSION} AS builder\n"
+                    "FROM ghcr.io/daemonless/base-exec:${BASE_VERSION}\n"
+                )
+            path, desc = _pkg_cache_mount(cf, {}, "jupiter.lan:80")
+            try:
+                self.assertIsNotNone(path)
+                self.assertEqual(desc, "FreeBSD-base")
+                content = open(path).read()
+                self.assertIn("FreeBSD-base:", content)
+                self.assertNotIn("FreeBSD-Ports:", content)
+            finally:
+                if path:
+                    os.unlink(path)
+
+    def test_no_daemonless_from_returns_none(self):
+        from dbuild.build import _pkg_cache_mount
+        with tempfile.TemporaryDirectory() as td:
+            cf = os.path.join(td, "Containerfile")
+            with open(cf, "w") as fh:
+                fh.write("FROM scratch\n")
+            path, desc = _pkg_cache_mount(cf, {}, "jupiter.lan:80")
+            self.assertIsNone(path)
+            self.assertEqual(desc, "")
 
 
 if __name__ == "__main__":
