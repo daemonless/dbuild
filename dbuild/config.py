@@ -265,6 +265,10 @@ class AppTestConfig:
     screenshot_wait: int | None = field(default=None, metadata={
         "desc": "Extra seconds to wait after health passes before capturing the screenshot",
     })
+    soak: int = field(default=15, metadata={
+        "desc": "Seconds to keep the container running after port/health/screenshot passes "
+                "to catch immediate crash loops (0 disables; skipped for shell/command modes)",
+    })
     screenshot_path: str | None = None
     ssim_threshold: float | None = field(default=None, metadata={
         "desc": "Override the SSIM similarity threshold for screenshot comparison (0.0-1.0)",
@@ -865,6 +869,8 @@ def _parse_test_config(data: dict[str, Any], compose_data: dict[str, Any] | None
     wait = cit.get("wait", 120)
     ready = cit.get("ready")
     screenshot_wait = cit.get("screenshot_wait")
+    raw_soak = cit.get("soak", 15)
+    soak = 15 if raw_soak is None else max(0, int(raw_soak))
     screenshot_path = cit.get("screenshot")
     ssim_threshold = cit.get("ssim_threshold")
     edge_threshold = cit.get("edge_threshold")
@@ -933,6 +939,7 @@ def _parse_test_config(data: dict[str, Any], compose_data: dict[str, Any] | None
         wait=wait,
         ready=ready,
         screenshot_wait=screenshot_wait,
+        soak=soak,
         screenshot_path=screenshot_path,
         ssim_threshold=ssim_threshold,
         edge_threshold=edge_threshold,

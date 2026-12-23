@@ -655,6 +655,126 @@ def _diagnose_port_failure(backend: ContainerBackend, cname: str, port: int) -> 
         pass
 
 
+_RCCTL_IGNORED_STATES = frozenset({"disabled", "nojail", "nostart"})
+
+
+def _parse_rcctl_status(output: str) -> dict[str, tuple[str, str]]:
+    """Parse ``/sbin/rcctl status`` output into ``{service: (state, pid)}``.
+
+    Ignores oneshot units and disabled/nojail/nostart entries so only
+    long-running enabled services are checked for restarts during soak.
+    """
+    units: dict[str, tuple[str, str]] = {}
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        svc, state, pid, utype = parts[0], parts[1], parts[2], parts[3]
+        if svc == "SERVICE" or set(svc) == {"-"}:
+            continue
+        if utype == "oneshot" or state in _RCCTL_IGNORED_STATES:
+            continue
+        units[svc] = (state, pid)
+    return units
+
+
+def _snapshot_rcd_units(
+    backend: ContainerBackend,
+    cname: str,
+) -> dict[str, tuple[str, str]] | None:
+    """Return enabled rcd unit states, or None if not a base-rcd container."""
+    try:
+        res = backend.exec_in(cname, ["/sbin/rcctl", "status"])
+    except Exception:
+        return None
+    if res.returncode != 0 or "SERVICE" not in (res.stdout or ""):
+        return None
+    return _parse_rcctl_status(res.stdout)
+
+
+def _test_soak(
+    *,
+    backend: ContainerBackend,
+    cname: str,
+    mode: str,
+    ip: str,
+    port: int | None,
+    health: str | None,
+    https: bool,
+    soak_seconds: int,
+    compose_mode: bool,
+    compose_file: Path | None,
+    poll_interval: float = 3.0,
+) -> bool:
+    """Hold the container up for *soak_seconds* and fail on exits, restarts, or crashes."""
+    log.info(f"Stability soak: watching container for {soak_seconds}s...")
+
+    baseline_logs_len = 0
+    baseline_units: dict[str, tuple[str, str]] | None = None
+    if not compose_mode:
+        baseline_logs_len = len(backend.logs(cname, quiet=True))
+        baseline_units = _snapshot_rcd_units(backend, cname)
+
+    deadline = time.monotonic() + soak_seconds
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(poll_interval, remaining))
+
+        if not compose_mode:
+            if not backend.running(cname, quiet=True):
+                log.error("Container exited during stability soak")
+                _dump_logs(compose_mode, compose_file, backend, cname)
+                return False
+
+            logs = backend.logs(cname, quiet=True)
+            new_logs = logs[baseline_logs_len:]
+            crash_match = _FATAL_CRASH_PATTERNS.search(new_logs)
+            if crash_match:
+                log.error(f"Fatal crash detected during stability soak: {crash_match.group(0)!r}")
+                _dump_logs(compose_mode, compose_file, backend, cname)
+                return False
+            crashes = len(_CRASH_LOOP_PATTERN.findall(new_logs))
+            if crashes > 0:
+                log.error(f"Service crash detected during stability soak ({crashes})")
+                _dump_logs(compose_mode, compose_file, backend, cname)
+                return False
+
+            if baseline_units is not None:
+                current_units = _snapshot_rcd_units(backend, cname)
+                if current_units is not None:
+                    for svc, (old_state, old_pid) in baseline_units.items():
+                        cur_state, cur_pid = current_units.get(svc, ("missing", "-"))
+                        if old_state == "running" and old_pid != "-":
+                            if cur_state != "running" or cur_pid != old_pid:
+                                log.error(
+                                    f"Service '{svc}' unstable during soak "
+                                    f"(was running pid {old_pid}, now {cur_state} pid {cur_pid})"
+                                )
+                                _dump_logs(compose_mode, compose_file, backend, cname)
+                                return False
+                    for svc, (cur_state, _) in current_units.items():
+                        if cur_state in ("failed", "crashed"):
+                            log.error(f"Service '{svc}' entered '{cur_state}' state during soak")
+                            _dump_logs(compose_mode, compose_file, backend, cname)
+                            return False
+
+    if port is not None and not _port_open(ip, port):
+        log.error(f"Port {port} closed after {soak_seconds}s stability soak")
+        _dump_logs(compose_mode, compose_file, backend, cname)
+        return False
+
+    if mode in ("health", "screenshot") and health is not None and port is not None:
+        if not _test_health(ip, port, health, timeout=10, https=https):
+            log.error(f"Health check failed after {soak_seconds}s stability soak")
+            _dump_logs(compose_mode, compose_file, backend, cname)
+            return False
+
+    log.success(f"Stability soak passed ({soak_seconds}s)")
+    return True
+
+
 def _functional_checks(
     *,
     backend: ContainerBackend,
@@ -670,6 +790,7 @@ def _functional_checks(
     results: dict[str, str | float],
     compose_mode: bool,
     compose_file: Path | None,
+    soak_seconds: int = 0,
 ) -> int:
     """Run shell/port/health/screenshot against an already-started container.
 
@@ -727,6 +848,15 @@ def _functional_checks(
         return 1
     results["port"] = "pass"
     if mode == "port":
+        if soak_seconds > 0:
+            ok = _test_soak(
+                backend=backend, cname=cname, mode=mode, ip=ip, port=port,
+                health=health, https=https, soak_seconds=soak_seconds,
+                compose_mode=compose_mode, compose_file=compose_file,
+            )
+            results["soak"] = "pass" if ok else "fail"
+            if not ok:
+                return 1
         log.success(f":{variant.tag} passed CIT (port)")
         return 0
 
@@ -743,6 +873,15 @@ def _functional_checks(
         return 1
     results["health"] = "pass"
     if mode == "health":
+        if soak_seconds > 0:
+            ok = _test_soak(
+                backend=backend, cname=cname, mode=mode, ip=ip, port=port,
+                health=health, https=https, soak_seconds=soak_seconds,
+                compose_mode=compose_mode, compose_file=compose_file,
+            )
+            results["soak"] = "pass" if ok else "fail"
+            if not ok:
+                return 1
         log.success(f":{variant.tag} passed CIT (health)")
         return 0
 
@@ -767,6 +906,15 @@ def _functional_checks(
         return 1
     results["screenshot"] = "pass"
     results["verify"] = "pass"
+    if soak_seconds > 0:
+        ok = _test_soak(
+            backend=backend, cname=cname, mode=mode, ip=ip, port=port,
+            health=health, https=https, soak_seconds=soak_seconds,
+            compose_mode=compose_mode, compose_file=compose_file,
+        )
+        results["soak"] = "pass" if ok else "fail"
+        if not ok:
+            return 1
     log.success(f":{variant.tag} passed CIT (screenshot)")
     return 0
 
@@ -779,6 +927,7 @@ def _test_variant(
     json_output: str | None = None,
     force_backend: str = "auto",
     puid_enabled: bool = False,
+    soak_override: int | None = None,
     out: dict | None = None,
 ) -> int:
     """Run CIT against one variant.  Returns 0 on success, 1 on failure.
@@ -931,10 +1080,12 @@ def _test_variant(
         "health": "skip",
         "screenshot": "skip",
         "verify": "skip",
+        "soak": "skip",
         "ownership": "skip",
         "re-chown": "skip",
     }
     rc = 1  # assume failure; set to 0 on success
+    effective_soak = max(0, soak_override if soak_override is not None else test.soak)
 
     # PUID check only works on the podman backend, non-compose (needs env/volume).
     puid_run = puid_enabled and not compose_mode and isinstance(backend, PodmanBackend)
@@ -991,6 +1142,7 @@ def _test_variant(
             https=https, ready_patterns=ready_patterns, test=test,
             variant=variant, baseline=baseline, results=results,
             compose_mode=compose_mode, compose_file=compose_file,
+            soak_seconds=effective_soak,
         )
         if rc != 0:
             return rc
@@ -1395,6 +1547,7 @@ def run(cfg: Config, args: argparse.Namespace) -> int:
     # `--puid=true/false` overrides the per-image `cit: puid:` config.
     puid_override = getattr(args, "puid", None)
     puid_enabled = cfg.test.puid if puid_override is None else puid_override
+    soak_override = getattr(args, "soak", None)
 
     worst_rc = 0
     # (backend, tag, mode, passed)
@@ -1440,6 +1593,7 @@ def run(cfg: Config, args: argparse.Namespace) -> int:
                 json_output=out_path,
                 force_backend=force_backend,
                 puid_enabled=variant_puid,
+                soak_override=soak_override,
                 out=out,
             )
             if rc != 0 and worst_rc == 0:

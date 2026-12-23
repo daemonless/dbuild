@@ -169,6 +169,14 @@ def _make_parser() -> argparse.ArgumentParser:
              "overriding the `cit: puid:` config (e.g. --puid=false). "
              "Bare --puid forces it on; default follows config (on). Podman only.",
     )
+    test_parser.add_argument(
+        "--soak",
+        type=int,
+        default=None,
+        metavar="SECONDS",
+        help="override post-ready stability soak duration in seconds "
+             "(0 disables; default from cit.soak or 15)",
+    )
 
     # -- push --
     push_parser = sub.add_parser(
