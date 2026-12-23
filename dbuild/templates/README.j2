@@ -351,10 +351,10 @@ Source: dbuild templates
 [![OCI Pulls](https://img.shields.io/docker/pulls/daemonless/{{ name }}?style=flat-square&label=OCI+Pulls&color=blue)](https://hub.docker.com/r/daemonless/{{ name }})
 {%- endif %}
 {%- if mlock %}
-[![mlock Required](https://img.shields.io/badge/mlock-required-orange?style=flat-square&logo=freebsd&logoColor=white)]({% if render_mode == "mkdocs" %}/guides/ocijail-patch/{% else %}https://daemonless.io/guides/ocijail-patch/{% endif %})
+[![mlock Required](https://img.shields.io/badge/mlock-required-orange?style=flat-square&logo=freebsd&logoColor=white)]({% if render_mode == "mkdocs" %}/guides/jail-permissions/{% else %}https://daemonless.io/guides/jail-permissions/{% endif %})
 {%- endif %}
 {%- if sysvipc %}
-[![sysvipc Required](https://img.shields.io/badge/sysvipc-required-orange?style=flat-square&logo=freebsd&logoColor=white)]({% if render_mode == "mkdocs" %}/guides/ocijail-patch/{% else %}https://daemonless.io/guides/ocijail-patch/{% endif %})
+[![sysvipc Required](https://img.shields.io/badge/sysvipc-required-orange?style=flat-square&logo=freebsd&logoColor=white)]({% if render_mode == "mkdocs" %}/guides/jail-permissions/{% else %}https://daemonless.io/guides/jail-permissions/{% endif %})
 {%- endif %}
 
 {{ description }}

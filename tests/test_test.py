@@ -840,7 +840,7 @@ class TestKubernetesBackendSelection(unittest.TestCase):
         cfg.image = "immich"
         variant = MagicMock(tag="stack")
         test = MagicMock(compose=True, mode="health", port=2283, health="/api/server/ping", https=False,
-                         annotations=[], ready=None, wait=10, puid_ignore=[])
+                         annotations=[], ready=None, wait=10, puid_ignore=[], soak=0)
         with patch.object(cit.KubernetesBackend, "available", return_value=True), \
                 patch.object(cit, "_read_labels") as labels, \
                 patch.object(cit, "_find_baseline", return_value=None), \
@@ -859,7 +859,7 @@ class TestKubernetesBackendSelection(unittest.TestCase):
         cfg.image = "paperless-ngx"
         variant = MagicMock(tag="latest")
         test = MagicMock(compose=True, mode="shell", port=None, health=None, https=False,
-                         annotations=[], ready=None, wait=10, puid_ignore=[])
+                         annotations=[], ready=None, wait=10, puid_ignore=[], soak=0)
         with patch.object(cit.KubernetesBackend, "available", return_value=True), \
                 patch.object(cit, "_read_labels") as labels, \
                 patch.object(cit, "_find_baseline", return_value=None), \
@@ -885,7 +885,7 @@ class TestKubernetesBackendSelection(unittest.TestCase):
         cfg.image = "redis"
         variant = MagicMock(tag="latest")
         test = MagicMock(compose=False, mode="port", port=6379, health=None, https=False,
-                         annotations=[], ready=None, wait=10, puid_ignore=[])
+                         annotations=[], ready=None, wait=10, puid_ignore=[], soak=0)
         seen = {}
 
         def fake_labels(ref, backend=None):
@@ -964,3 +964,166 @@ class TestAppJailBackendSelection(unittest.TestCase):
         cfg.test.mode = "health"
         cfg.metadata.appjail = _parse_appjail({"appjail": False})
         self.assertFalse(cit._appjail_cit_applicable(cfg))
+
+
+class TestStabilitySoak(unittest.TestCase):
+    SAMPLE_RCCTL = """\
+SERVICE              STATE             PID  TYPE
+-------              -----             ---  ----
+nextcloud            running         58658  simple
+php-fpm              running         58659  simple
+nginx                running         58660  simple
+resolv               nojail              -  oneshot
+dhclient             nostart             -  legacy-forking
+dbus                 disabled            -  legacy-forking
+"""
+
+    def test_parse_rcctl_status_filters_ignored_entries(self):
+        parsed = cit._parse_rcctl_status(self.SAMPLE_RCCTL)
+        self.assertEqual(parsed, {
+            "nextcloud": ("running", "58658"),
+            "php-fpm": ("running", "58659"),
+            "nginx": ("running", "58660"),
+        })
+
+    def _make_backend(self, running_seq, logs_seq, rcctl_seq=None):
+        backend = MagicMock()
+        backend.running.side_effect = list(running_seq)
+        backend.logs.side_effect = list(logs_seq)
+        if rcctl_seq is None:
+            backend.exec_in.return_value = MagicMock(returncode=1, stdout="")
+        else:
+            backend.exec_in.side_effect = [MagicMock(returncode=0, stdout=s) for s in rcctl_seq]
+        return backend
+
+    def test_soak_passes_when_stable(self):
+        backend = self._make_backend(
+            running_seq=[True, True],
+            logs_seq=["startup ok\n", "startup ok\n", "startup ok\n"],
+            rcctl_seq=[self.SAMPLE_RCCTL, self.SAMPLE_RCCTL, self.SAMPLE_RCCTL],
+        )
+        with patch.object(cit.time, "sleep"), \
+                patch.object(cit.time, "monotonic", side_effect=[0.0, 0.0, 3.0, 6.0]), \
+                patch.object(cit, "_port_open", return_value=True), \
+                patch.object(cit, "_test_health", return_value=True):
+            ok = cit._test_soak(
+                backend=backend, cname="c1", mode="health", ip="10.0.0.2",
+                port=8080, health="/ping", https=False, soak_seconds=6,
+                compose_mode=False, compose_file=None, poll_interval=3.0,
+            )
+        self.assertTrue(ok)
+
+    def test_soak_fails_when_container_exits(self):
+        backend = self._make_backend(
+            running_seq=[False],
+            logs_seq=["startup ok\n", "boom\n"],
+        )
+        with patch.object(cit.time, "sleep"), \
+                patch.object(cit.time, "monotonic", side_effect=[0.0, 0.0]):
+            ok = cit._test_soak(
+                backend=backend, cname="c1", mode="port", ip="10.0.0.2",
+                port=8080, health=None, https=False, soak_seconds=6,
+                compose_mode=False, compose_file=None, poll_interval=3.0,
+            )
+        self.assertFalse(ok)
+
+    def test_soak_fails_when_rcd_service_restarts(self):
+        restarted = self.SAMPLE_RCCTL.replace("58659", "99999")
+        backend = self._make_backend(
+            running_seq=[True],
+            logs_seq=["ok\n", "ok\n", "ok\n"],
+            rcctl_seq=[self.SAMPLE_RCCTL, restarted],
+        )
+        with patch.object(cit.time, "sleep"), \
+                patch.object(cit.time, "monotonic", side_effect=[0.0, 0.0]):
+            ok = cit._test_soak(
+                backend=backend, cname="c1", mode="health", ip="10.0.0.2",
+                port=8080, health="/", https=False, soak_seconds=6,
+                compose_mode=False, compose_file=None, poll_interval=3.0,
+            )
+        self.assertFalse(ok)
+
+    def test_soak_checks_only_new_logs_for_fatal_crash(self):
+        # Pre-existing panic in startup logs ignored; new panic fails.
+        backend_ok = self._make_backend(
+            running_seq=[True],
+            logs_seq=["panic: old\n", "panic: old\n"],
+        )
+        with patch.object(cit.time, "sleep"), \
+                patch.object(cit.time, "monotonic", side_effect=[0.0, 0.0, 5.0]), \
+                patch.object(cit, "_port_open", return_value=True):
+            self.assertTrue(cit._test_soak(
+                backend=backend_ok, cname="c1", mode="port", ip="10.0.0.2",
+                port=8080, health=None, https=False, soak_seconds=3,
+                compose_mode=False, compose_file=None, poll_interval=3.0,
+            ))
+
+        backend_bad = self._make_backend(
+            running_seq=[True],
+            logs_seq=["ok\n", "ok\npanic: new crash\n", "ok\npanic: new crash\n"],
+        )
+        with patch.object(cit.time, "sleep"), \
+                patch.object(cit.time, "monotonic", side_effect=[0.0, 0.0]):
+            self.assertFalse(cit._test_soak(
+                backend=backend_bad, cname="c1", mode="port", ip="10.0.0.2",
+                port=8080, health=None, https=False, soak_seconds=3,
+                compose_mode=False, compose_file=None, poll_interval=3.0,
+            ))
+
+    def test_soak_fails_when_port_or_health_regresses(self):
+        backend = self._make_backend(
+            running_seq=[True],
+            logs_seq=["ok\n", "ok\n", "ok\n"],
+        )
+        with patch.object(cit.time, "sleep"), \
+                patch.object(cit.time, "monotonic", side_effect=[0.0, 0.0, 5.0]), \
+                patch.object(cit, "_port_open", return_value=False):
+            self.assertFalse(cit._test_soak(
+                backend=backend, cname="c1", mode="port", ip="10.0.0.2",
+                port=8080, health=None, https=False, soak_seconds=3,
+                compose_mode=False, compose_file=None, poll_interval=3.0,
+            ))
+
+        backend2 = self._make_backend(
+            running_seq=[True],
+            logs_seq=["ok\n", "ok\n", "ok\n"],
+        )
+        with patch.object(cit.time, "sleep"), \
+                patch.object(cit.time, "monotonic", side_effect=[0.0, 0.0, 5.0]), \
+                patch.object(cit, "_port_open", return_value=True), \
+                patch.object(cit, "_test_health", return_value=False):
+            self.assertFalse(cit._test_soak(
+                backend=backend2, cname="c1", mode="health", ip="10.0.0.2",
+                port=8080, health="/ping", https=False, soak_seconds=3,
+                compose_mode=False, compose_file=None, poll_interval=3.0,
+            ))
+
+    def test_soak_skipped_in_shell_mode_or_zero(self):
+        backend = MagicMock()
+        results = {"shell": "skip", "soak": "skip"}
+        with patch.object(cit, "_test_shell", return_value=True), \
+                patch.object(cit, "_test_soak") as soak_mock:
+            rc = cit._functional_checks(
+                backend=backend, cname="c1", mode="shell", port=None, health=None,
+                https=False, ready_patterns="ready", test=MagicMock(),
+                variant=MagicMock(tag="latest"), baseline=None, results=results,
+                compose_mode=False, compose_file=None, soak_seconds=15,
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(results["soak"], "skip")
+        soak_mock.assert_not_called()
+
+        backend.get_ip.return_value = "10.0.0.2"
+        results2 = {"shell": "skip", "port": "skip", "soak": "skip"}
+        with patch.object(cit, "_test_shell", return_value=True), \
+                patch.object(cit, "_test_port", return_value=True), \
+                patch.object(cit, "_test_soak") as soak_mock:
+            rc = cit._functional_checks(
+                backend=backend, cname="c1", mode="port", port=8080, health=None,
+                https=False, ready_patterns="ready", test=MagicMock(wait=10),
+                variant=MagicMock(tag="latest"), baseline=None, results=results2,
+                compose_mode=False, compose_file=None, soak_seconds=0,
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(results2["soak"], "skip")
+        soak_mock.assert_not_called()

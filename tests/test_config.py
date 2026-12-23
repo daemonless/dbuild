@@ -205,9 +205,16 @@ class TestParseTestConfig(unittest.TestCase):
         data = {"cit": {"mode": "port"}}
         result = _parse_test_config(data)
         self.assertEqual(result.wait, 120)
+        self.assertEqual(result.soak, 15)
         self.assertFalse(result.https)
         self.assertFalse(result.compose)
         self.assertEqual(result.annotations, [])
+
+    def test_soak_override_and_clamp(self):
+        self.assertEqual(_parse_test_config({"cit": {"mode": "port", "soak": 0}}).soak, 0)
+        self.assertEqual(_parse_test_config({"cit": {"mode": "port", "soak": 30}}).soak, 30)
+        self.assertEqual(_parse_test_config({"cit": {"mode": "port", "soak": -5}}).soak, 0)
+        self.assertEqual(_parse_test_config({"cit": {"mode": "port", "soak": None}}).soak, 15)
 
     def test_command_mode(self):
         data = {

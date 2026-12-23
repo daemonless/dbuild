@@ -375,9 +375,9 @@ Save as `run.sh`, then run `sh run.sh`.
 {%- endif %}
     - **Base:** Built on `{{ registry }}/base` (FreeBSD {{ base_version }}).
 {%- if mlock %}
-    - **mlock:** Requires `--annotation 'org.freebsd.jail.allow.mlock=true'` ([ocijail 0.5.0+](/guides/ocijail-patch/))
+    - **mlock:** Requires `--annotation 'org.freebsd.jail.allow.mlock=true'` ([ocijail 0.5.0+](/guides/jail-permissions/))
 {%- endif %}
 {%- if sysvipc %}
-    - **sysvipc:** Requires `--annotation 'org.freebsd.jail.allow.sysvipc=true'` ([ocijail 0.5.0+](/guides/ocijail-patch/))
+    - **sysvipc:** Requires `--annotation 'org.freebsd.jail.allow.sysvipc=true'` ([ocijail 0.5.0+](/guides/jail-permissions/))
 {%- endif %}
 {% endblock %}
