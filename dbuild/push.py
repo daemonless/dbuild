@@ -55,11 +55,14 @@ def _collect_tags(
     arch: str,
     version: str | None = None,
     architectures: list[str] | None = None,
+    *,
+    include_version_tag: bool = True,
 ) -> list[str]:
     """Return all tags that should be pushed for *variant* and *arch*.
 
     The primary tag is always first, followed by any aliases,
-    then the versioned tag (e.g. ``32.0.5-pkg``).
+    then the versioned tag (e.g. ``32.0.5-pkg``) unless disabled (e.g.
+    ``type: base`` images whose variant tag is already the OS release).
     Non-amd64 architectures get an arch suffix (e.g. ``15-aarch64``);
     for genuinely multi-arch images amd64 gets one too (see
     ``config.arch_tag_suffix``).
@@ -73,7 +76,7 @@ def _collect_tags(
         suffixed = f"{expanded}{suffix}"
         if suffixed not in tags:
             tags.append(suffixed)
-    if version:
+    if version and include_version_tag:
         vtag = f"{_version_tag(version, variant.tag)}{suffix}"
         if vtag not in tags:
             tags.append(vtag)
@@ -96,7 +99,13 @@ def _local_tag_variant(cfg: Config, variant: Variant, arch: str) -> list[str]:
     labels = podman.inspect_labels(build_ref)
     version = labels.get("org.opencontainers.image.version")
 
-    tags = _collect_tags(variant, arch, version, cfg.architectures)
+    tags = _collect_tags(
+        variant,
+        arch,
+        version,
+        cfg.architectures,
+        include_version_tag=(cfg.type != "base"),
+    )
 
     for tag in tags:
         final_ref = f"{cfg.full_image}:{tag}"
