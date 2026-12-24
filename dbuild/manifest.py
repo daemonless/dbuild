@@ -293,10 +293,12 @@ def _create_versioned_manifest(
     arch_refs += _linux_refs(cfg.full_image, variant.tag, {version})
     if mirror_url and mirror_refs:
         mirror_refs += _linux_refs(f"{mirror_url}/{cfg.image}", variant.tag, {version})
-    vtags = [_version_tag(version, variant.tag)]
+    vtags = [] if cfg.type == "base" else [_version_tag(version, variant.tag)]
     for alias in variant.aliases:
         if VERSION_PLACEHOLDER in alias:
             vtags.append(expand_alias(alias, version))
+    if not vtags:
+        return False
 
     ok = True
     for vtag in vtags:
@@ -390,6 +392,8 @@ def run(cfg: Config, args: argparse.Namespace) -> None:
     # ---- versioned manifests (e.g. 2.9.0_2-pkg-latest), one per variant ----
     for variant in cfg.variants:
         if not variant_filter_matches(variant.tag, variant_filter):
+            continue
+        if cfg.type == "base" and not any(VERSION_PLACEHOLDER in a for a in variant.aliases):
             continue
         vtag_ok = _create_versioned_manifest(cfg, variant, mirror_url)
         if vtag_ok:

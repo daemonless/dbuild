@@ -91,6 +91,23 @@ class TestLocalTagVariant(unittest.TestCase):
         )
         self.assertEqual(mock_tag.call_count, 3)
 
+    def test_base_image_skips_version_tag(self):
+        cfg = MagicMock()
+        cfg.full_image = "ghcr.io/daemonless/base-rcd"
+        cfg.type = "base"
+        cfg.architectures = ["amd64", "aarch64"]
+        variant = Variant(tag="15.1", aliases=["15", "latest"])
+
+        with patch("dbuild.push.podman.image_exists", return_value=True), \
+             patch("dbuild.push.podman.inspect_labels", return_value={
+                 "org.opencontainers.image.version": "15.1-RELEASE-p8",
+             }), \
+             patch("dbuild.push.podman.tag") as mock_tag:
+            tags = _local_tag_variant(cfg, variant, "amd64")
+
+        self.assertEqual(tags, ["15.1-amd64", "15-amd64", "latest-amd64"])
+        self.assertEqual(mock_tag.call_count, 3)
+
 
 if __name__ == "__main__":
     unittest.main()
