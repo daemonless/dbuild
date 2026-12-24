@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from dbuild import manifest
-from dbuild.config import Config, Variant
+from dbuild.config import Config, Metadata, Variant
 from dbuild.manifest import _arch_tag
 
 
@@ -212,3 +212,86 @@ class TestLinuxHalves(unittest.TestCase):
                                       lambda: manifest._create_manifest_for_tag(self._cfg(), "latest"))
         self.assertTrue(ok)
         self.assertEqual(mock_assemble.call_args.args[3], bsd)
+
+
+class TestAssembleAndPush(unittest.TestCase):
+    """_assemble_and_push() avoids local image tag collisions."""
+
+    def _cfg(self):
+        return Config(
+            image="app",
+            registry="ghcr.io/daemonless",
+            architectures=["amd64", "aarch64"],
+            metadata=Metadata(description="Example app"),
+        )
+
+    @patch("dbuild.manifest.subprocess.run")
+    @patch("dbuild.manifest.podman._priv_prefix", return_value=[])
+    def test_uses_scratch_manifest_name_and_cleans_up(self, _priv, mock_run):
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="", stderr=""
+        )
+        refs = [
+            "ghcr.io/daemonless/app:latest-amd64",
+            "ghcr.io/daemonless/app:latest-aarch64",
+        ]
+        ok = manifest._assemble_and_push(
+            self._cfg(), "ghcr.io/daemonless/app", "latest", refs
+        )
+        self.assertTrue(ok)
+
+        cmds = [call.args[0] for call in mock_run.call_args_list]
+        self.assertEqual(cmds[0][:3], ["podman", "manifest", "create"])
+        scratch = cmds[0][3]
+        self.assertTrue(scratch.startswith("localhost/dbuild-manifest-"))
+        self.assertNotEqual(scratch, "ghcr.io/daemonless/app:latest")
+
+        self.assertEqual(
+            cmds[1],
+            ["podman", "manifest", "add", scratch, f"docker://{refs[0]}"],
+        )
+        self.assertEqual(
+            cmds[2],
+            ["podman", "manifest", "add", scratch, f"docker://{refs[1]}"],
+        )
+        self.assertEqual(
+            cmds[3],
+            [
+                "podman", "manifest", "annotate", "--index",
+                "--annotation", "org.opencontainers.image.description=Example app",
+                scratch,
+            ],
+        )
+        self.assertEqual(
+            cmds[4],
+            [
+                "podman", "manifest", "push", "--all",
+                scratch, "docker://ghcr.io/daemonless/app:latest",
+            ],
+        )
+        self.assertEqual(cmds[5], ["podman", "manifest", "rm", scratch])
+
+    @patch("dbuild.manifest.subprocess.run")
+    @patch("dbuild.manifest.podman._priv_prefix", return_value=[])
+    def test_removes_scratch_manifest_when_push_fails(self, _priv, mock_run):
+        def fake_run(cmd, **_kwargs):
+            if cmd[:3] == ["podman", "manifest", "push"]:
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=125, stdout="", stderr="push boom"
+                )
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout="", stderr=""
+            )
+
+        mock_run.side_effect = fake_run
+        with self.assertRaises(RuntimeError):
+            manifest._assemble_and_push(
+                self._cfg(),
+                "ghcr.io/daemonless/app",
+                "latest",
+                ["ghcr.io/daemonless/app:latest-amd64"],
+            )
+
+        cmds = [call.args[0] for call in mock_run.call_args_list]
+        scratch = cmds[0][3]
+        self.assertEqual(cmds[-1], ["podman", "manifest", "rm", scratch])

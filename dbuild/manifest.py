@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import subprocess
+import uuid
 
 from dbuild import ci as ci_mod
 from dbuild import log, podman
@@ -99,19 +100,20 @@ def _manifest_annotate_index(manifest: str, annotations: dict[str, str]) -> None
             )
 
 
-def _manifest_push(manifest: str) -> None:
+def _manifest_push(manifest: str, target: str | None = None) -> None:
     """Push a manifest list to the registry."""
-    log.info(f"Pushing manifest: {manifest}")
+    dest = target or manifest
+    log.info(f"Pushing manifest: {dest}")
     cmd = [
         *podman._priv_prefix(),
-        "podman", "manifest", "push", "--all", manifest, f"docker://{manifest}",
+        "podman", "manifest", "push", "--all", manifest, f"docker://{dest}",
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise RuntimeError(
             f"podman manifest push failed: {result.stderr.strip()}"
         )
-    log.success(f"Pushed manifest: {manifest}")
+    log.success(f"Pushed manifest: {dest}")
 
 
 def _image_available(image_ref: str) -> bool:
@@ -174,21 +176,28 @@ def _versions(refs: list[str]) -> set[str]:
 # ── Create manifest for one tag ──────────────────────────────────────
 
 def _assemble_and_push(cfg: Config, image_prefix: str, tag: str, arch_refs: list[str]) -> bool:
-    """Create, annotate, and push one manifest list from already-resolved *arch_refs*."""
-    manifest_name = f"{image_prefix}:{tag}"
-    _manifest_rm(manifest_name)
-    _manifest_create(manifest_name)
+    """Create, annotate, and push one manifest list from already-resolved *arch_refs*.
 
-    for ref in arch_refs:
-        _manifest_add(manifest_name, ref)
+    Uses a scratch local manifest name so creating the list never collides with
+    a regular image already stored under the target tag (for example, a
+    self-referencing ``FROM --platform=freebsd/amd64 ...:latest`` build stage).
+    """
+    target = f"{image_prefix}:{tag}"
+    local_manifest = f"localhost/dbuild-manifest-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    _manifest_create(local_manifest)
+    try:
+        for ref in arch_refs:
+            _manifest_add(local_manifest, ref)
 
-    # Index annotations (GHCR per-tag description).
-    if cfg.metadata.description:
-        _manifest_annotate_index(manifest_name, {
-            "org.opencontainers.image.description": cfg.metadata.description,
-        })
+        # Index annotations (GHCR per-tag description).
+        if cfg.metadata.description:
+            _manifest_annotate_index(local_manifest, {
+                "org.opencontainers.image.description": cfg.metadata.description,
+            })
 
-    _manifest_push(manifest_name)
+        _manifest_push(local_manifest, target)
+    finally:
+        _manifest_rm(local_manifest)
     return True
 
 
