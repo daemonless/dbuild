@@ -345,7 +345,7 @@ Source: dbuild templates
 {% block header_title %}
 # {% if render_mode == "mkdocs" %}{% if logo_dark %}<img class="app-icon" src="/images/logos/{{ logo }}#only-light" alt="{{ title }}"> <img class="app-icon" src="/images/logos/{{ logo_dark }}#only-dark" alt="{{ title }}"> {% elif logo %}<img class="app-icon" src="/images/logos/{{ logo }}" alt="{{ title }}"> {% else %}{{ icon }} {% endif %}{% endif %}{{ title }}
 
-[![Build Status](https://img.shields.io/github/actions/workflow/status/daemonless/{{ name }}/build.yaml?style=flat-square&label=Build&color=green)](https://github.com/daemonless/{{ name }}/actions)
+[![Build Status](https://img.shields.io/github/actions/workflow/status/daemonless/{{ name }}/build.yaml?style=flat-square&label=Build)](https://github.com/daemonless/{{ name }}/actions)
 [![Last Commit](https://img.shields.io/github/last-commit/daemonless/{{ name }}?style=flat-square&label=Last+Commit&color=blue)](https://github.com/daemonless/{{ name }}/commits)
 {%- if variants %}
 [![OCI Pulls](https://img.shields.io/docker/pulls/daemonless/{{ name }}?style=flat-square&label=OCI+Pulls&color=blue)](https://hub.docker.com/r/daemonless/{{ name }})
@@ -434,7 +434,7 @@ Before deploying, ensure your host environment is ready. See the [Quick Start Gu
 
 **1.** Save as `.env`{% if cb.ask %} and fill in {{ cb.ask | map(attribute='label') | join(', ') }}{% else %} and fill in what is empty{% endif %}:
 
-```env { data-zip-bundle="{{ cb.zip }}" data-zip-filename=".env" }
+```env{% if render_mode == "mkdocs" %} { data-zip-bundle="{{ cb.zip }}" data-zip-filename=".env" }{% endif %}
 {{ cb.example_env | trim }}
 ```
 
@@ -444,7 +444,7 @@ Before deploying, ensure your host environment is ready. See the [Quick Start Gu
 Save as `compose.yaml`:
 {%- endif %}
 
-```yaml { data-zip-bundle="{{ cb.zip }}" data-zip-filename="compose.yaml" }
+```yaml{% if render_mode == "mkdocs" %} { data-zip-bundle="{{ cb.zip }}" data-zip-filename="compose.yaml" }{% endif %}
 {{ cb.compose_text | trim }}
 ```
 
@@ -455,14 +455,14 @@ Then run `podman-compose up -d`.
 
 **1.** Save as `.env` and fill in what is empty:
 
-```env { data-zip-bundle="{{ name }}-podman" data-zip-filename=".env" }
+```env{% if render_mode == "mkdocs" %} { data-zip-bundle="{{ name }}-podman" data-zip-filename=".env" }{% endif %}
 {{ example_env | trim }}
 ```
 
 **2.** Save as `compose.yaml`:
 {%- endif %}
 
-```yaml{% if example_env %} { data-zip-bundle="{{ name }}-podman" data-zip-filename="compose.yaml" }{% endif %}
+```yaml{% if render_mode == "mkdocs" and example_env %} { data-zip-bundle="{{ name }}-podman" data-zip-filename="compose.yaml" }{% endif %}
 {{ compose_text | trim }}
 ```
 
@@ -471,7 +471,7 @@ Then run `podman-compose up -d`.
 {%- if env and is_stack %}
 **1.** Save as `.env`:
 
-```env { data-zip-bundle="{{ name }}-podman" data-zip-filename=".env" }
+```env{% if render_mode == "mkdocs" %} { data-zip-bundle="{{ name }}-podman" data-zip-filename=".env" }{% endif %}
 {%- for e in env %}
 {{ e.name }}={{ e.default }}
 {%- endfor %}
@@ -480,7 +480,7 @@ Then run `podman-compose up -d`.
 **2.** Save as `compose.yaml`:
 {%- endif %}
 
-```yaml{% if env and is_stack %} { data-zip-bundle="{{ name }}-podman" data-zip-filename="compose.yaml" }{% endif %}
+```yaml{% if render_mode == "mkdocs" and env and is_stack %} { data-zip-bundle="{{ name }}-podman" data-zip-filename="compose.yaml" }{% endif %}
 {{ compose_snippet() }}
 ```
 {%- if is_stack %}

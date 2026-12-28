@@ -20,6 +20,7 @@ GitHub Actions / local
 
 - Python 3.11+
 - PyYAML
+- Jinja2
 - Podman (with `doas` on FreeBSD when not root)
 - Buildah (for OCI label application and SBOM generation)
 
@@ -30,7 +31,7 @@ Optional:
 | Multi-arch manifests | `skopeo` |
 | Compose testing | `podman-compose` |
 | SBOM generation | `trivy` |
-| Screenshot testing | `py311-selenium`, `py311-scikit-image`, `chromium`, `chromedriver` |
+| Screenshot testing | `www/py-selenium`, `graphics/py-scikit-image`, `chromium`, `chromedriver` |
 
 ## Install
 
@@ -188,10 +189,12 @@ Run container integration tests against built images.
 ```sh
 dbuild test                         # test all variants
 dbuild test --variant pkg           # test one variant
+dbuild test --backend podman        # podman | appjail | k8s | all
+dbuild test --puid 2000             # test custom PUID/PGID mapping
 dbuild test --json result.json      # write JSON result
 ```
 
-Test modes are cumulative — each includes all tests below it:
+Test modes are cumulative — each includes all tests below it (except `command`, which runs a one-shot CLI container):
 
 | Mode | Tests |
 |------|-------|
@@ -199,6 +202,7 @@ Test modes are cumulative — each includes all tests below it:
 | `health` | port + HTTP endpoint responds (2xx/4xx = ok) |
 | `port` | shell + TCP port is listening |
 | `shell` | container starts, can exec into it |
+| `command` | one-shot command exits with expected code and optional output regex |
 
 **Auto-detection**: If no mode is set in config, dbuild picks the highest applicable mode:
 - `baseline.png` exists and screenshot deps installed → `screenshot`
@@ -223,14 +227,15 @@ Supports Docker Hub mirroring when `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` ar
 
 ### `dbuild sbom`
 
-Generate a CycloneDX SBOM for built images. Uses trivy for application-level dependencies and `pkg query` for FreeBSD packages.
+Generate SBOMs for built images. Uses trivy for application-level dependencies and `pkg query` for FreeBSD packages.
 
 ```sh
-dbuild sbom
-dbuild sbom --variant pkg
+dbuild sbom                         # daemonless + cyclonedx formats (default)
+dbuild sbom --variant pkg           # one variant
+dbuild sbom --format all --embed    # daemonless, cyclonedx, spdx; embed in /usr/share/sbom/
 ```
 
-Output is written to `sbom-results/{image}-{tag}-sbom.json`.
+Outputs are written under `sbom-results/` (for example `{image}-{tag}-sbom.json` and `{image}-{tag}-cyclonedx.json`, with an arch suffix on multi-arch builds).
 
 ### `dbuild manifest`
 
@@ -311,14 +316,33 @@ the launcher then needs the binary set by hand. Every scaffold ends with the
 items left to review and the next commands (`dbuild logo`, `dbuild generate`,
 `dbuild build`, `dbuild test`).
 
+### Additional Commands
+
+See `dbuild <command> --help` or the [dbuild command reference](https://daemonless.io/guides/dbuild/commands/) for full options:
+
+| Command | Description |
+|---------|-------------|
+| `dbuild generate` (`docs`) | Render `Containerfile*` and `README.md` from `compose.yaml` and `.j2` templates |
+| `dbuild lint` | Validate `compose.yaml`, `.daemonless/config.yaml`, and Containerfile conventions |
+| `dbuild promote` | Re-tag local `:build-<tag>` images to final tags without pushing |
+| `dbuild prune` | Clean up old local `:build-*` images and dangling layers |
+| `dbuild choices` | Inspect or expand `x-daemonless.choices` stack variants |
+| `dbuild appjail-bundle` | Generate AppJail Director files (`appjail-director.yml`, `.env`, `Makejail`, `template.conf`) |
+| `dbuild screenshot` | Capture a web UI screenshot for docs |
+| `dbuild logo` | Fetch and save an app logo asset |
+| `dbuild baseline` | Capture a CIT screenshot baseline |
+| `dbuild analyze` (`audit`) | Inspect image layer sizes and `pkg-slim` savings |
+| `dbuild ci-test-env` | Verify host prerequisites for running builds and CIT |
+| `dbuild ci-run` | Run the full CI pipeline (`build`, `test`, `sbom`, `push`) |
+
 ## Global Options
 
 ```
---variant TAG     filter to a single variant
---arch ARCH       override target architecture (amd64, aarch64, riscv64)
---registry URL    override the container registry
---push            push images after building
--v, --verbose     enable debug logging
+--variants TAG[,TAG]  filter to one or more variants (alias: --variant)
+--arch ARCH           override target architecture (amd64, aarch64, riscv64)
+--registry URL        override the container registry
+--push                push images after building
+-v, --verbose         enable debug logging
 ```
 
 ## Skip Directives
@@ -358,10 +382,7 @@ fix: ci [skip test] [skip sbom]             # skip multiple steps
 dbuild init --github
 ```
 
-This generates `.github/workflows/build.yaml` which:
-1. Runs `dbuild detect --format github` to generate the build matrix
-2. Spins up a FreeBSD VM per matrix entry (via vmactions/freebsd-vm)
-3. Runs `dbuild build → test → sbom → push` inside the VM
+This generates `.github/workflows/build.yaml` calling the reusable workflow in [`daemonless/workflows`](https://github.com/daemonless/workflows) (`daemonless-build.yaml@v1`), which runs `dbuild detect`, spins up FreeBSD VMs via `vmactions/freebsd-vm`, and runs `dbuild build`, `test`, `sbom`, and `push`.
 
 ### Local development
 
