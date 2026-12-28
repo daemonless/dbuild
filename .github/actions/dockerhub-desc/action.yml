@@ -61,7 +61,7 @@ runs:
           docker.io/daemonless/${{ inputs.image_name }}:latest
         \`\`\`
 
-        > **Note:** This is a .NET application requiring a [patched ocijail](https://daemonless.io/guides/ocijail-patch/) for memory locking support."
+        > **Note:** This application requires memory locking support (ocijail 0.6.0+). See [Jail Permissions](https://daemonless.io/guides/jail-permissions/)."
         elif [ "$SYSVIPC" = "true" ]; then
           QUICKSTART="\`\`\`bash
         podman run -d --name ${{ inputs.image_name }} \\
@@ -69,7 +69,7 @@ runs:
           docker.io/daemonless/${{ inputs.image_name }}:latest
         \`\`\`
 
-        > **Note:** This application requires System V IPC (shared memory) support in the jail."
+        > **Note:** This application requires System V IPC (shared memory) support in the jail. See [Jail Permissions](https://daemonless.io/guides/jail-permissions/)."
         else
           QUICKSTART="\`\`\`bash
         podman run -d --name ${{ inputs.image_name }} \\
@@ -95,9 +95,9 @@ runs:
 
         ## About Daemonless
 
-        Native FreeBSD OCI containers. No Linux VMs, no emulation - just FreeBSD jails running in Podman.
+        Native FreeBSD OCI containers. No Linux VMs, no emulation - just FreeBSD jails running with Podman, AppJail, or fjord.
 
-        [daemonless.io](https://daemonless.io) | [Discord](https://discord.gg/PTg5DJ2y) | [GitHub](https://github.com/daemonless)
+        [daemonless.io](https://daemonless.io) | [fjord](https://fjord.daemonless.io) | [Discord](https://discord.gg/Kb9tkhecZT) | [GitHub](https://github.com/daemonless)
         "
 
         SHORT_DESC=$(echo "$DESC" | head -c 100)

@@ -1459,3 +1459,40 @@ class TestOperatorFirstAndFjordTab(unittest.TestCase):
             )
         self.assertFalse(ctx["fjord_supported"])
         self.assertNotIn(":fjord-fjord:", site)
+
+    def test_github_readme_omits_color_green_and_mkdocs_fence_attrs(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "myapp"
+            (repo / ".daemonless").mkdir(parents=True)
+            (repo / "example.env").write_text("PUID=1000\n")
+            (repo / "compose.yaml").write_text(
+                "name: myapp\n"
+                "x-daemonless:\n"
+                '  title: "MyApp"\n'
+                '  description: "Test app."\n'
+                '  category: "Utilities"\n'
+                '  upstream_url: "https://example.com"\n'
+                "  mlock: true\n"
+                "services:\n"
+                "  myapp:\n"
+                "    image: ghcr.io/daemonless/myapp:latest\n"
+                "    annotations:\n"
+                '      org.freebsd.jail.allow.mlock: "true"\n'
+            )
+            cfg = dbuild_config.load(repo)
+            ctx = docs._enrich_metadata(cfg, repo_dir=repo)
+            ctx["compose_text"] = (repo / "compose.yaml").read_text()
+            ctx["example_env"] = "PUID=1000\n"
+            readme = docs._get_jinja_env(repo).get_template("README.j2").render(
+                dict(ctx, render_mode="github")
+            )
+            site = docs._get_jinja_env(repo).get_template("README.mkdocs.j2").render(
+                dict(ctx, render_mode="mkdocs")
+            )
+        self.assertNotIn("color=green", readme)
+        self.assertIn("```env\n", readme)
+        self.assertNotIn("data-zip-bundle", readme)
+        self.assertIn("data-zip-bundle", site)
+        self.assertNotIn("Built on `ghcr.io/daemonless/base`", site)
+        self.assertIn("ocijail 0.6.0+", site)
+        self.assertIn("/guides/jail-permissions/", site)
