@@ -802,6 +802,7 @@ def _enrich_metadata(
         "category": meta.category,
         "part_of": meta.part_of,
         "image_tags": meta.tags,
+        "license": meta.license,
         "fjord_supported": fjord_supported,
         "upstream_url": meta.upstream_url,
         "web_url": meta.web_url,
@@ -905,14 +906,21 @@ def _enrich_metadata(
                 val = env_file.get(ref.group(1), ref.group(2) or "")
             elif not val:
                 val = env_file.get(name, "")
-        display_val = val if val and val not in ['""', "''"] else ""
-        if not display_val and any(x in name.upper() for x in ["PASS", "KEY", "SECRET", "TOKEN"]):
-            display_val = f"<{name.upper()}>"
+        raw_doc = env_docs.get(str(name), "")
+        is_optional = False
+        if isinstance(raw_doc, dict):
+            is_optional = bool(raw_doc.get("optional", False))
+            doc_default = str(raw_doc.get("default", ""))
+            desc = raw_doc.get("desc", "")
+        else:
+            doc_default = ""
+            desc = raw_doc
 
-        desc = env_docs.get(str(name), "")
-        if isinstance(desc, dict):
-            display_val = display_val or str(desc.get("default", ""))
-            desc = desc.get("desc", "")
+        display_val = val if val and val not in ['""', "''"] else ""
+        if not display_val and doc_default and doc_default not in ['""', "''"]:
+            display_val = doc_default
+        if not display_val and not is_optional and any(x in name.upper() for x in ["PASS", "KEY", "SECRET", "TOKEN"]):
+            display_val = f"<{name.upper()}>"
 
         item = {"name": name, "default": display_val, "desc": desc}
         # Documented but not set by the compose (commented out there) and
@@ -987,6 +995,16 @@ def _enrich_metadata(
 
     # Ports
     port_docs = {str(k): v for k, v in docs.get("ports", {}).items()}
+    no_web = meta.web_port is False
+    web_target: str | None = None
+    if not no_web:
+        if isinstance(meta.web_port, int) and not isinstance(meta.web_port, bool):
+            web_target = str(meta.web_port)
+        elif isinstance(meta.web_port, str) and meta.web_port.strip().isdigit():
+            web_target = meta.web_port.strip()
+        elif cfg.test and cfg.test.port:
+            web_target = str(cfg.test.port)
+
     for p in cfg.ports:
         pub = p["published"]
         tgt = p["target"]
@@ -997,8 +1015,23 @@ def _enrich_metadata(
             "protocol": proto,
             "desc": port_docs.get(str(tgt), ""),
             "name": "web",
-            "target": tgt
+            "target": tgt,
+            "is_web": False,
         })
+
+    if not no_web and context["ports"]:
+        matched = None
+        if web_target:
+            for p in context["ports"]:
+                if str(p["target"]) == web_target and str(p["protocol"]).lower() == "tcp":
+                    matched = p
+                    break
+            if matched is None:
+                for p in context["ports"]:
+                    if str(p["target"]) == web_target:
+                        matched = p
+                        break
+        (matched or context["ports"][0])["is_web"] = True
 
     cc = _choice_context(cfg, context["env"])
     context["choices"], context["combos"], context["choice_tree"] = cc["choices"], cc["combos"], cc["tree"]

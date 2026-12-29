@@ -386,6 +386,12 @@ class Metadata:
         "desc": "Lowercase discovery tags (e.g. `[dns, adblock, doh]`).",
         "display_default": "[]",
     })
+    license: str = field(default="", metadata={
+        "desc": "SPDX license identifier (e.g. `MIT`, `BSD-2-Clause`).",
+    })
+    web_port: int | str | bool | None = field(default=None, metadata={
+        "desc": "Container port serving the web UI, or `false` when the app has no web UI.",
+    })
     upstream_url: str = field(default="", metadata={
         "desc": "URL to the upstream source repository",
     })
@@ -836,6 +842,8 @@ def _parse_metadata(data: dict[str, Any], app_name: str, base: Path | None = Non
         category=meta.get("category", ""),
         part_of=str(meta.get("part_of", "") or ""),
         tags=tags,
+        license=str(meta.get("license", "") or ""),
+        web_port=meta.get("web_port"),
         upstream_url=meta.get("upstream_url", ""),
         web_url=meta.get("web_url", ""),
         freshports_url=meta.get("freshports_url", ""),
