@@ -38,9 +38,9 @@ services:
     options:
       - container: 'args:--pull'
 {%- for p in ports if ns.vnet or (render_mode is defined and render_mode == "deploy") %}
-{%- if render_mode is defined and render_mode == "deploy" and loop.first %}
+{%- if render_mode is defined and render_mode == "deploy" and p.is_web %}
       - expose: !ENV '${WEB_PORT}:{{ p.target }} proto:{{ p.protocol }}'
-{%- elif loop.first %}
+{%- elif loop.first and (render_mode is not defined or render_mode != "deploy") %}
       - expose: '{{ override_port if override_port else port_var }}:{{ p.target }} proto:{{ p.protocol }}'
 {%- else %}
       - expose: '{{ p.port }}:{{ p.target }} proto:{{ p.protocol }}'

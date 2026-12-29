@@ -1496,3 +1496,111 @@ class TestOperatorFirstAndFjordTab(unittest.TestCase):
         self.assertNotIn("Built on `ghcr.io/daemonless/base`", site)
         self.assertIn("ocijail 0.6.0+", site)
         self.assertIn("/guides/jail-permissions/", site)
+
+    def test_optional_empty_secret_does_not_render_placeholder(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "lldap"
+            (repo / ".daemonless").mkdir(parents=True)
+            (repo / "Containerfile.j2").write_text(
+                'FROM ghcr.io/daemonless/base:15\n'
+                'LABEL org.opencontainers.image.licenses="{{ license }}"\n'
+            )
+            (repo / "compose.yaml").write_text(
+                "name: lldap\n"
+                "x-daemonless:\n"
+                '  title: "LLDAP"\n'
+                '  description: "Light LDAP."\n'
+                '  category: "Security"\n'
+                '  license: "GPL-3.0-only"\n'
+                "  appjail: true\n"
+                "  docs:\n"
+                "    env:\n"
+                "      OPTIONAL_PASS:\n"
+                '        desc: "Leave empty to auto-generate."\n'
+                "        optional: true\n"
+                "      REQUIRED_SECRET:\n"
+                '        desc: "Required signing secret."\n'
+                "services:\n"
+                "  lldap:\n"
+                "    image: ghcr.io/daemonless/lldap:latest\n"
+                "    environment:\n"
+                "      - OPTIONAL_PASS=\n"
+                "      - REQUIRED_SECRET=\n"
+                "    ports:\n"
+                "      - 3890:3890\n"
+                "      - 17170:17170\n"
+            )
+            (repo / ".daemonless" / "config.yaml").write_text("cit:\n  port: 17170\n")
+            with _chdir(repo):
+                cfg = dbuild_config.load(repo)
+                outputs, errors = docs.render_generated(cfg, argparse.Namespace(community=None), repo)
+                docs.generate_appjail_files(cfg, Path(d) / "out")
+            env_text = (Path(d) / "out" / ".env").read_text()
+            director = (Path(d) / "out" / "appjail-director.yml").read_text()
+        self.assertEqual(errors, [])
+        self.assertIn('org.opencontainers.image.licenses="GPL-3.0-only"', outputs["Containerfile"])
+        self.assertIn("OPTIONAL_PASS=\n", env_text)
+        self.assertNotIn("<OPTIONAL_PASS>", env_text)
+        self.assertNotIn("<OPTIONAL_PASS>", outputs["README.md"])
+        self.assertIn("REQUIRED_SECRET=<REQUIRED_SECRET>\n", env_text)
+        self.assertIn("WEB_PORT=17170\n", env_text)
+        self.assertIn("expose: '3890:3890 proto:tcp'", director)
+        self.assertIn("expose: !ENV '${WEB_PORT}:17170 proto:tcp'", director)
+
+    def test_appjail_web_port_override_and_false(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "api"
+            (repo / ".daemonless").mkdir(parents=True)
+            (repo / "Containerfile.j2").write_text(CONTAINERFILE_J2)
+            (repo / "compose.yaml").write_text(
+                "name: api\n"
+                "x-daemonless:\n"
+                '  title: "API"\n'
+                '  description: "API only."\n'
+                '  category: "Utilities"\n'
+                "  web_port: false\n"
+                "  appjail: true\n"
+                "services:\n"
+                "  api:\n"
+                "    image: ghcr.io/daemonless/api:latest\n"
+                "    ports:\n"
+                "      - 8010:8010\n"
+            )
+            with _chdir(repo):
+                cfg = dbuild_config.load(repo)
+                docs.generate_appjail_files(cfg, Path(d) / "out")
+            env_text = (Path(d) / "out" / ".env").read_text()
+            director = (Path(d) / "out" / "appjail-director.yml").read_text()
+        self.assertNotIn("WEB_PORT=", env_text)
+        self.assertNotIn("${WEB_PORT}", director)
+        self.assertIn("expose: '8010:8010 proto:tcp'", director)
+
+    def test_appjail_web_port_explicit_int_beats_first_port_and_cit(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "keycloak"
+            (repo / ".daemonless").mkdir(parents=True)
+            (repo / "Containerfile.j2").write_text(CONTAINERFILE_J2)
+            (repo / "compose.yaml").write_text(
+                "name: keycloak\n"
+                "x-daemonless:\n"
+                '  title: "Keycloak"\n'
+                '  description: "Identity provider."\n'
+                '  category: "Security"\n'
+                "  web_port: 8080\n"
+                "  appjail: true\n"
+                "services:\n"
+                "  keycloak:\n"
+                "    image: ghcr.io/daemonless/keycloak:latest\n"
+                "    ports:\n"
+                "      - 9000:9000\n"
+                "      - 8080:8080\n"
+            )
+            (repo / ".daemonless" / "config.yaml").write_text("cit:\n  port: 9000\n")
+            with _chdir(repo):
+                cfg = dbuild_config.load(repo)
+                docs.generate_appjail_files(cfg, Path(d) / "out")
+            env_text = (Path(d) / "out" / ".env").read_text()
+            director = (Path(d) / "out" / "appjail-director.yml").read_text()
+        self.assertIn("WEB_PORT=8080\n", env_text)
+        self.assertIn("expose: '9000:9000 proto:tcp'", director)
+        self.assertIn("expose: !ENV '${WEB_PORT}:8080 proto:tcp'", director)
