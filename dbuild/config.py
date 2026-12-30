@@ -804,9 +804,12 @@ def _parse_deprecated(meta: dict[str, Any]) -> DeprecationInfo | None:
     return DeprecationInfo()
 
 
+_RESERVED_CLI_NAMES = frozenset({"daemonless", "daemonless-cli", "cli-exec"})
+
+
 def is_cli_name(name: Any) -> bool:
     """A command on PATH: no path, no arguments ('php occ' would wrap php)."""
-    return (isinstance(name, str) and name != "daemonless-cli"
+    return (isinstance(name, str) and name not in _RESERVED_CLI_NAMES
             and re.fullmatch(r"[A-Za-z0-9._+-]+", name) is not None)
 
 
