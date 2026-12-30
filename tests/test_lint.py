@@ -528,3 +528,54 @@ class TestTaxonomyAndMetadataLint(unittest.TestCase):
             errors, warnings = lint_repo(p)
         self.assertTrue(any("part_of" in e for e in errors), errors)
         self.assertTrue(any("huge.png" in w for w in warnings), warnings)
+
+    def test_reserved_cli_names_rejected(self):
+        from dbuild.config import is_cli_name
+        for bad in ("daemonless", "daemonless-cli", "cli-exec"):
+            self.assertFalse(is_cli_name(bad), bad)
+        for good in ("thelounge", "occ", "cli"):
+            self.assertTrue(is_cli_name(good), good)
+
+    def test_github_fetch_lint_rules(self):
+        from dbuild.lint import _lint_containerfile_github_fetch
+        cf = Path("Containerfile.j2")
+
+        # 1. Plain fetch on api.github.com ARG -> warns
+        w = _lint_containerfile_github_fetch(cf, [
+            'ARG UPSTREAM_URL="https://api.github.com/repos/foo/bar/releases/latest"',
+            'RUN VER=$(fetch -qo - "${UPSTREAM_URL}" | jq -r .tag_name)',
+        ])
+        self.assertEqual(len(w), 1)
+        self.assertIn("daemonless fetch", w[0])
+
+        # 2. daemonless fetch without secret mount -> warns
+        w = _lint_containerfile_github_fetch(cf, [
+            'ARG UPSTREAM_URL="https://api.github.com/repos/foo/bar/releases/latest"',
+            'RUN VER=$(daemonless fetch --jq .tag_name "${UPSTREAM_URL}")',
+        ])
+        self.assertEqual(len(w), 1)
+        self.assertIn("--mount=type=secret,id=github_token", w[0])
+
+        # 3. daemonless fetch with secret mount + plain fetch for tarball in same RUN -> clean
+        w = _lint_containerfile_github_fetch(cf, [
+            'ARG UPSTREAM_URL="https://api.github.com/repos/foo/bar/releases/latest"',
+            'RUN --mount=type=secret,id=github_token \\',
+            '    VER=$(daemonless fetch --jq .tag_name "${UPSTREAM_URL}") && \\',
+            '    fetch -qo /tmp/app.tar.gz "https://github.com/foo/bar/releases/download/${VER}/app.tar.gz"',
+        ])
+        self.assertEqual(w, [])
+
+        # 4. Label-only ARG UPSTREAM_URL -> clean
+        w = _lint_containerfile_github_fetch(cf, [
+            'ARG UPSTREAM_URL="https://api.github.com/repos/foo/bar/releases/latest"',
+            'LABEL io.daemonless.upstream-url="${UPSTREAM_URL}"',
+            'RUN pkg install -y bar',
+        ])
+        self.assertEqual(w, [])
+
+        # 5. Non-GitHub UPSTREAM_URL with plain fetch -> clean
+        w = _lint_containerfile_github_fetch(cf, [
+            'ARG UPSTREAM_URL="https://registry.npmjs.org/playwright-core/latest"',
+            'RUN VER=$(fetch -qo - "${UPSTREAM_URL}" | jq -r .version)',
+        ])
+        self.assertEqual(w, [])

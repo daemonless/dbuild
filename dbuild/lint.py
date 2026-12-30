@@ -38,6 +38,69 @@ _STANDALONE_CLEANUP_RE = re.compile(
     re.IGNORECASE,
 )
 
+_ARG_GH_API_RE = re.compile(
+    r'^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["\']?[^"\'\s]*api\.github\.com'
+)
+_RUN_SEG_SPLIT_RE = re.compile(r"(?:&&|\|\||[;|\n]|\$\()")
+_DAEMONLESS_FETCH_RE = re.compile(r"\bdaemonless\s+fetch\b")
+_PLAIN_FETCH_RE = re.compile(r"(?:^|[\s(=])(?:/usr/bin/)?fetch\b")
+_GITHUB_TOKEN_MOUNT_RE = re.compile(r"--mount=type=secret,id=github_token\b")
+
+
+def _lint_containerfile_github_fetch(cf_path: Path, lines: list[str]) -> list[str]:
+    """Warn when a RUN step fetches api.github.com without daemonless fetch + github_token."""
+    gh_api_vars: set[str] = set()
+    for line in lines:
+        m = _ARG_GH_API_RE.match(line)
+        if m:
+            gh_api_vars.add(m.group(1))
+
+    var_pattern = (
+        re.compile(
+            r"(?:api\.github\.com|"
+            + "|".join(rf"\$\{{?{re.escape(v)}\}}?" for v in sorted(gh_api_vars))
+            + r")"
+        )
+        if gh_api_vars
+        else re.compile(r"api\.github\.com")
+    )
+
+    warnings: list[str] = []
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if stripped.startswith("RUN ") or stripped == "RUN":
+            start_line = i + 1
+            cmd_parts = [stripped[4:].strip() if stripped.startswith("RUN ") else ""]
+            curr = lines[i]
+            while curr.rstrip().endswith("\\") and i + 1 < len(lines):
+                i += 1
+                curr = lines[i]
+                cmd_parts.append(curr.strip().rstrip("\\"))
+            full_cmd = " ".join(cmd_parts)
+            has_mount = _GITHUB_TOKEN_MOUNT_RE.search(full_cmd) is not None
+
+            for seg in _RUN_SEG_SPLIT_RE.split(full_cmd):
+                if not var_pattern.search(seg):
+                    continue
+                if _DAEMONLESS_FETCH_RE.search(seg):
+                    if not has_mount:
+                        warnings.append(
+                            f"{cf_path.name}:{start_line}: RUN uses 'daemonless fetch'"
+                            " for api.github.com without '--mount=type=secret,id=github_token'"
+                            " — mount the secret so CI uses the 5,000/hr GitHub token"
+                        )
+                        break
+                elif _PLAIN_FETCH_RE.search(seg):
+                    warnings.append(
+                        f"{cf_path.name}:{start_line}: RUN fetches api.github.com with"
+                        " plain 'fetch' (libfetch ignores HTTP_AUTH/.netrc without a 401)"
+                        " — use 'RUN --mount=type=secret,id=github_token' with 'daemonless fetch'"
+                    )
+                    break
+        i += 1
+    return warnings
+
 
 def _lint_containerfile_bloat(cf_path: Path, lines: list[str]) -> list[str]:
     """Flag uncleaned pkg caches and standalone cleanup layers in Containerfiles."""
@@ -557,7 +620,9 @@ def lint_repo(repo_path: Path, verbose: bool = False) -> tuple[list[str], list[s
                         f" x-daemonless.category={expected_category!r}"
                         " (will be an error in 1.15.0)"
                     )
-        warnings.extend(_lint_containerfile_bloat(cf_path, cf_text.splitlines()))
+        cf_lines = cf_text.splitlines()
+        warnings.extend(_lint_containerfile_bloat(cf_path, cf_lines))
+        warnings.extend(_lint_containerfile_github_fetch(cf_path, cf_lines))
 
     if verbose:
         print("  checking for stale generated files (drift check)")
