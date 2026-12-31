@@ -431,7 +431,12 @@ def lint_repo(repo_path: Path, verbose: bool = False) -> tuple[list[str], list[s
                 )
 
         effective_type = config.get("type") or meta.get("type", "")
-        if meta.get("class") == "base" and effective_type != "base":
+        build_cfg = config.get("build") or {}
+        has_pkg_name = bool(build_cfg.get("pkg_name")) or any(
+            isinstance(v, dict) and v.get("pkg_name")
+            for v in (build_cfg.get("variants") or [])
+        )
+        if meta.get("class") == "base" and effective_type != "base" and not has_pkg_name:
             warnings.append(
                 "x-daemonless.class: base requires type: base"
                 " (in compose.yaml or .daemonless/config.yaml; will be an error in 1.15.0)"
