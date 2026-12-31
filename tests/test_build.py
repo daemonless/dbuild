@@ -150,12 +150,15 @@ class TestPkgCacheMount(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             cf = os.path.join(td, "Containerfile.pkg")
             with open(cf, "w") as fh:
-                fh.write("ARG BASE_VERSION=15.1\nFROM ghcr.io/daemonless/base-exec:${BASE_VERSION}\n")
-            path, desc = _pkg_cache_mount(cf, {}, "jupiter.lan:80")
+                fh.write("ARG BASE_VERSION=15\nFROM ghcr.io/daemonless/base-exec:${BASE_VERSION}\n")
+            with patch("dbuild.build._inspect_parent_pkg_branch", return_value="quarterly") as mock_insp:
+                path, desc = _pkg_cache_mount(cf, {}, "jupiter.lan:80")
             try:
+                mock_insp.assert_called_once_with("ghcr.io/daemonless/base-exec:15")
                 self.assertIsNotNone(path)
                 self.assertIn("FreeBSD-Ports:quarterly", desc)
-                content = open(path).read()
+                with open(path) as rf:
+                    content = rf.read()
                 self.assertIn("http://jupiter.lan:80/${ABI}/base_release_${VERSION_MINOR}", content)
                 self.assertIn("http://jupiter.lan:80/${ABI}/quarterly", content)
                 self.assertIn('mirror_type: "none"', content)
@@ -168,12 +171,15 @@ class TestPkgCacheMount(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             cf = os.path.join(td, "Containerfile.pkg")
             with open(cf, "w") as fh:
-                fh.write("ARG BASE_VERSION=15.1\nFROM ghcr.io/daemonless/base-exec:${BASE_VERSION}\n")
-            path, desc = _pkg_cache_mount(cf, {"BASE_VERSION": "15.1-latest"}, "http://jupiter.lan:80/")
+                fh.write("ARG BASE_VERSION=15\nFROM ghcr.io/daemonless/base-exec:${BASE_VERSION}\n")
+            with patch("dbuild.build._inspect_parent_pkg_branch", return_value="latest") as mock_insp:
+                path, desc = _pkg_cache_mount(cf, {"BASE_VERSION": "15-latest"}, "http://jupiter.lan:80/")
             try:
+                mock_insp.assert_called_once_with("ghcr.io/daemonless/base-exec:15-latest")
                 self.assertIsNotNone(path)
                 self.assertIn("FreeBSD-Ports:latest", desc)
-                content = open(path).read()
+                with open(path) as rf:
+                    content = rf.read()
                 self.assertIn("http://jupiter.lan:80/${ABI}/latest", content)
             finally:
                 if path:
@@ -185,16 +191,22 @@ class TestPkgCacheMount(unittest.TestCase):
             cf = os.path.join(td, "Containerfile")
             with open(cf, "w") as fh:
                 fh.write(
-                    "ARG BASE_VERSION=15.1\n"
-                    "ARG BUILD_BASE_VERSION=15.1-latest\n"
+                    "ARG BASE_VERSION=15\n"
+                    "ARG BUILD_BASE_VERSION=15-latest\n"
                     "FROM ghcr.io/daemonless/base-exec:${BUILD_BASE_VERSION} AS builder\n"
                     "FROM ghcr.io/daemonless/base-exec:${BASE_VERSION}\n"
                 )
-            path, desc = _pkg_cache_mount(cf, {}, "jupiter.lan:80")
+            branches = {
+                "ghcr.io/daemonless/base-exec:15-latest": "latest",
+                "ghcr.io/daemonless/base-exec:15": "quarterly",
+            }
+            with patch("dbuild.build._inspect_parent_pkg_branch", side_effect=branches.get):
+                path, desc = _pkg_cache_mount(cf, {}, "jupiter.lan:80")
             try:
                 self.assertIsNotNone(path)
                 self.assertEqual(desc, "FreeBSD-base")
-                content = open(path).read()
+                with open(path) as rf:
+                    content = rf.read()
                 self.assertIn("FreeBSD-base:", content)
                 self.assertNotIn("FreeBSD-Ports:", content)
             finally:
@@ -210,6 +222,66 @@ class TestPkgCacheMount(unittest.TestCase):
             path, desc = _pkg_cache_mount(cf, {}, "jupiter.lan:80")
             self.assertIsNone(path)
             self.assertEqual(desc, "")
+
+    def test_unlabeled_parent_does_not_force_quarterly(self):
+        """Parents without io.daemonless.pkg-branch keep their own FreeBSD-Ports repo."""
+        from dbuild.build import _pkg_cache_mount
+        with tempfile.TemporaryDirectory() as td:
+            cf = os.path.join(td, "Containerfile")
+            with open(cf, "w") as fh:
+                fh.write(
+                    "ARG PG_VERSION=19\n"
+                    "FROM ghcr.io/daemonless/postgres:${PG_VERSION} AS builder\n"
+                    "FROM ghcr.io/daemonless/postgres:${PG_VERSION}\n"
+                )
+            with patch("dbuild.build._inspect_parent_pkg_branch", return_value=None) as mock_insp:
+                path, desc = _pkg_cache_mount(cf, {"PG_VERSION": "19"}, "jupiter.lan:80")
+            try:
+                mock_insp.assert_called_once_with("ghcr.io/daemonless/postgres:19")
+                self.assertIsNotNone(path)
+                self.assertEqual(desc, "FreeBSD-base")
+                with open(path) as rf:
+                    content = rf.read()
+                self.assertIn("FreeBSD-base:", content)
+                self.assertNotIn("FreeBSD-Ports:", content)
+            finally:
+                if path:
+                    os.unlink(path)
+
+    def test_labeled_non_base_parent_caches_declared_branch(self):
+        """Once postgres:19 inherits io.daemonless.pkg-branch=latest, cache latest."""
+        from dbuild.build import _pkg_cache_mount
+        with tempfile.TemporaryDirectory() as td:
+            cf = os.path.join(td, "Containerfile")
+            with open(cf, "w") as fh:
+                fh.write("FROM ghcr.io/daemonless/postgres:19\n")
+            with patch("dbuild.build._inspect_parent_pkg_branch", return_value="latest"):
+                path, desc = _pkg_cache_mount(cf, {}, "jupiter.lan:80")
+            try:
+                self.assertIsNotNone(path)
+                self.assertEqual(desc, "FreeBSD-base, FreeBSD-Ports:latest")
+                with open(path) as rf:
+                    content = rf.read()
+                self.assertIn("http://jupiter.lan:80/${ABI}/latest", content)
+            finally:
+                if path:
+                    os.unlink(path)
+
+    def test_inspect_parent_pkg_branch_uses_local_then_skopeo(self):
+        from dbuild.build import _inspect_parent_pkg_branch
+        with patch("dbuild.build.podman.inspect_labels", return_value={"io.daemonless.pkg-branch": "latest"}):
+            self.assertEqual(_inspect_parent_pkg_branch("ghcr.io/daemonless/postgres:19"), "latest")
+
+        fake_proc = MagicMock(returncode=0, stdout='{"Labels": {"io.daemonless.pkg-branch": "quarterly"}}')
+        with patch("dbuild.build.podman.inspect_labels", return_value={}), \
+             patch("dbuild.build.subprocess.run", return_value=fake_proc) as mock_run:
+            self.assertEqual(_inspect_parent_pkg_branch("ghcr.io/daemonless/base-exec:15"), "quarterly")
+            mock_run.assert_called_once()
+
+        with patch("dbuild.build.podman.inspect_labels", return_value={"io.daemonless.pkg-branch": "bogus"}):
+            self.assertIsNone(_inspect_parent_pkg_branch("ghcr.io/daemonless/base-exec:15"))
+
+        self.assertIsNone(_inspect_parent_pkg_branch("ghcr.io/daemonless/base-exec:${UNKNOWN}"))
 
 
 if __name__ == "__main__":

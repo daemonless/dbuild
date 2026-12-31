@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import os
 import re
+import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -53,18 +55,19 @@ def _map_arch(arch: str) -> str:
     return mapped
 
 
-# Matches a daemonless-parent FROM: group1 = "FROM ghcr.io/daemonless/<name>:",
-# group2 = tag token (literal or ${VAR}), group3 = trailing " AS <stage>" or "".
-_DAEMONLESS_FROM = re.compile(r"^(FROM\s+ghcr\.io/daemonless/\S+?:)(\S+)(.*)$")
+# Matches a daemonless-parent FROM: group1 = "FROM ", group2 = "ghcr.io/daemonless/<name>:",
+# group3 = tag token (literal or ${VAR}), group4 = trailing " AS <stage>" or "".
+_DAEMONLESS_FROM = re.compile(r"^(FROM\s+)(ghcr\.io/daemonless/\S+?:)(\S+)(.*)$")
 _ARG_DEFAULT = re.compile(r'^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=["\']?([^"\'\s#]+)["\']?')
+_VALID_PORTS_BRANCHES: frozenset[str] = frozenset({"quarterly", "latest"})
 
 
-def _resolve_ports_branches(containerfile: str, build_args: dict[str, str]) -> set[str]:
-    """Infer FreeBSD ports branches ('quarterly' / 'latest') used by daemonless FROMs."""
+def _resolve_parent_refs(containerfile: str, build_args: dict[str, str]) -> list[str]:
+    """Return unique expanded ``ghcr.io/daemonless/<name>:<tag>`` FROM refs."""
     if not os.path.exists(containerfile):
-        return set()
+        return []
     resolved_args: dict[str, str] = {}
-    branches: set[str] = set()
+    refs: list[str] = []
     with open(containerfile) as fh:
         for line in fh:
             am = _ARG_DEFAULT.match(line)
@@ -74,23 +77,45 @@ def _resolve_ports_branches(containerfile: str, build_args: dict[str, str]) -> s
             fm = _DAEMONLESS_FROM.match(line)
             if not fm:
                 continue
-            tag = fm.group(2)
             merged = {**resolved_args, **build_args}
 
             def _sub(m: re.Match[str]) -> str:
                 name = m.group(1) or m.group(2)
                 return merged.get(name, m.group(0))
 
-            expanded = re.sub(
+            expanded_tag = re.sub(
                 r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)",
                 _sub,
-                tag,
+                fm.group(3),
             )
-            if expanded == "latest" or expanded.endswith("-latest"):
-                branches.add("latest")
-            else:
-                branches.add("quarterly")
-    return branches
+            ref = f"{fm.group(2)}{expanded_tag}"
+            if ref not in refs:
+                refs.append(ref)
+    return refs
+
+
+def _inspect_parent_pkg_branch(image_ref: str) -> str | None:
+    """Read ``io.daemonless.pkg-branch`` from a local or remote parent image."""
+    if "$" in image_ref:
+        return None
+    labels = podman.inspect_labels(image_ref)
+    if not labels:
+        try:
+            proc = subprocess.run(
+                ["skopeo", "inspect", f"docker://{image_ref}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                data = json.loads(proc.stdout)
+                raw = data.get("Labels") if isinstance(data, dict) else None
+                if isinstance(raw, dict):
+                    labels = raw
+        except (OSError, json.JSONDecodeError):
+            return None
+    branch = labels.get("io.daemonless.pkg-branch")
+    return branch if branch in _VALID_PORTS_BRANCHES else None
 
 
 def _pkg_cache_mount(
@@ -103,10 +128,16 @@ def _pkg_cache_mount(
     Mounted read-only into ``/usr/local/etc/pkg/repos/99-pkg-cache.conf`` during
     ``podman build`` so every image uses the host pkg cache without modifying
     Containerfiles or baking cache config into the final image.
+
+    Only overrides ``FreeBSD-Ports`` when every daemonless ``FROM`` parent
+    declares the same ``io.daemonless.pkg-branch`` label; otherwise caches
+    ``FreeBSD-base`` only so a ``latest`` parent is never downgraded to
+    ``quarterly``.
     """
-    branches = _resolve_ports_branches(containerfile, build_args)
-    if not branches:
+    parent_refs = _resolve_parent_refs(containerfile, build_args)
+    if not parent_refs:
         return None, ""
+    branches = {_inspect_parent_pkg_branch(ref) for ref in parent_refs}
     host = re.sub(r"^https?://", "", cache_url.strip()).rstrip("/")
     lines = [
         f'FreeBSD-base: {{ url: "http://{host}/${{ABI}}/base_release_${{VERSION_MINOR}}", mirror_type: "none" }}\n',
@@ -114,10 +145,11 @@ def _pkg_cache_mount(
     desc = "FreeBSD-base"
     if len(branches) == 1:
         branch = next(iter(branches))
-        lines.append(
-            f'FreeBSD-Ports: {{ url: "http://{host}/${{ABI}}/{branch}", mirror_type: "none" }}\n'
-        )
-        desc = f"FreeBSD-base, FreeBSD-Ports:{branch}"
+        if branch in _VALID_PORTS_BRANCHES:
+            lines.append(
+                f'FreeBSD-Ports: {{ url: "http://{host}/${{ABI}}/{branch}", mirror_type: "none" }}\n'
+            )
+            desc = f"FreeBSD-base, FreeBSD-Ports:{branch}"
     fd, path = tempfile.mkstemp(prefix="dbuild-pkg-cache-", suffix=".conf")
     with os.fdopen(fd, "w") as fh:
         fh.writelines(lines)
@@ -150,8 +182,8 @@ def _arch_pin_containerfile(containerfile: str, freebsd_arch: str) -> str:
     with open(containerfile) as fh:
         for line in fh:
             m = _DAEMONLESS_FROM.match(line)
-            if m and not m.group(2).endswith(suffix):
-                line = f"{m.group(1)}{m.group(2)}{suffix}{m.group(3)}\n"
+            if m and not m.group(3).endswith(suffix):
+                line = f"{m.group(1)}{m.group(2)}{m.group(3)}{suffix}{m.group(4)}\n"
                 changed = True
             lines.append(line)
     if not changed:
@@ -212,26 +244,6 @@ def _build_variant(
     # Auto-inject pkg_name as PKG_NAME if set and not already provided.
     if variant.pkg_name:
         build_args.setdefault("PKG_NAME", variant.pkg_name)
-    # Auto-inject PKG_CACHE_URL from the host-local global config. For images
-    # built FROM daemonless bases, also bind-mount a read-only repo override
-    # into /usr/local/etc/pkg/repos/99-pkg-cache.conf during podman build so
-    # every image uses the cache with zero Containerfile changes and nothing
-    # baked into the final image.
-    from dbuild.config import _load_global_config
-    _cache_url = _load_global_config().get("pkg_cache_url")
-    pkg_cache_conf: str | None = None
-    if _cache_url:
-        build_args.setdefault("PKG_CACHE_URL", str(_cache_url))
-        pkg_cache_conf, cache_desc = _pkg_cache_mount(
-            variant.containerfile, build_args, str(_cache_url),
-        )
-        if pkg_cache_conf:
-            extra_args.extend([
-                "--volume",
-                f"{pkg_cache_conf}:/usr/local/etc/pkg/repos/99-pkg-cache.conf:ro",
-            ])
-            log.info(f"pkg-cache: http://{re.sub(r'^https?://', '', str(_cache_url)).rstrip('/')} ({cache_desc})")
-
     # ---- secrets ----
     secrets: dict[str, str] = {}
     if os.environ.get("GITHUB_TOKEN"):
@@ -245,11 +257,26 @@ def _build_variant(
             extra_args.extend(["--volume", cache_dir])
 
     # ---- run the build ----
-    # Pin daemonless-parent FROM refs to the arch-specific tag so each arch
-    # build pulls its own parent (no shared multi-arch tag needed).
-    containerfile = _arch_pin_containerfile(variant.containerfile, freebsd_arch)
+    # Pin daemonless-parent FROM refs to the arch-specific tag first so both
+    # podman build and pkg-cache label inspection see the exact parent ref.
+    from dbuild.config import _load_global_config
+    _cache_url = _load_global_config().get("pkg_cache_url")
+    containerfile = variant.containerfile
+    pkg_cache_conf: str | None = None
     log.timer_start(f"build:{variant.tag}")
     try:
+        containerfile = _arch_pin_containerfile(variant.containerfile, freebsd_arch)
+        if _cache_url:
+            build_args.setdefault("PKG_CACHE_URL", str(_cache_url))
+            pkg_cache_conf, cache_desc = _pkg_cache_mount(
+                containerfile, build_args, str(_cache_url),
+            )
+            if pkg_cache_conf:
+                extra_args.extend([
+                    "--volume",
+                    f"{pkg_cache_conf}:/usr/local/etc/pkg/repos/99-pkg-cache.conf:ro",
+                ])
+                log.info(f"pkg-cache: http://{re.sub(r'^https?://', '', str(_cache_url)).rstrip('/')} ({cache_desc})")
         podman.build(
             containerfile=containerfile,
             tag=full_build_ref,
