@@ -496,6 +496,29 @@ class TestTaxonomyAndMetadataLint(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertTrue(any("x-daemonless.class: base requires type: base" in w for w in warnings), warnings)
 
+    def test_runtime_base_with_pkg_name_allows_class_base_without_type_base(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            (p / "Containerfile").write_text("FROM ghcr.io/daemonless/base-core:15-pkg-latest\n")
+            (p / "compose.yaml").write_text(
+                "name: node\nx-daemonless:\n  title: Node\n  icon: ':x:'\n  category: Base\n"
+                "  class: base\n  description: d\n  upstream_url: https://example.com\n  user: root\n"
+                "services: {}\n"
+            )
+            (p / ".daemonless").mkdir()
+            (p / ".daemonless" / "config.yaml").write_text(
+                "build:\n"
+                "  architectures: [amd64, aarch64]\n"
+                "  variants:\n"
+                "    - tag: 24-pkg-latest\n"
+                "      pkg_name: node24\n"
+                "      containerfile: Containerfile\n"
+            )
+            errors, warnings = lint_repo(p)
+        self.assertEqual(errors, [])
+        self.assertFalse(any("requires type: base" in w for w in warnings), warnings)
+
     def test_containerfile_category_mismatch_warns_without_error(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
